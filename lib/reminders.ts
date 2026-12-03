@@ -25,7 +25,7 @@ export function reminderPhase(
     return state.currentTaskId === task.id ? "processing" : "snoozed";
   return now >= task.dueAt
     ? "overdue"
-    : task.dueAt - now <= state.settings.urgentMinutes * 60000
+    : !task.allDay && task.dueAt - now <= state.settings.urgentMinutes * 60000
       ? "near"
       : "normal";
 }

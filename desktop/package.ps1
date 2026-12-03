@@ -11,7 +11,7 @@ foreach ($relative in @('Clothesline.exe', 'web\index.html')) {
     throw "Missing release file: $relative. Run desktop/build.ps1 first."
   }
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.zh-CN.md') -Destination (Join-Path $distPath 'README.txt') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $distPath 'README.txt') -Force
 New-Item -ItemType Directory -Path $releasePath -Force | Out-Null
 $archivePath = if($ArchivePath){[IO.Path]::GetFullPath($ArchivePath)}else{Join-Path $releasePath ((Split-Path (Split-Path $distPath -Parent) -Leaf)+'-Windows-x64.zip')}
 Add-Type -AssemblyName System.IO.Compression.FileSystem

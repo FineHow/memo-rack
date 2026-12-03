@@ -118,7 +118,7 @@ export function CompanionRack({
       (t) =>
         !t.completedAt &&
         !t.cancelledAt &&
-        (t.companionId || pref.currentId) === m.id,
+        pref.currentId === m.id,
     );
     setChat({
       id: m.id,
@@ -133,13 +133,7 @@ export function CompanionRack({
       const id = (e as CustomEvent<string>).detail;
       const task = state.tasks.find((t) => t.id === id);
       if (!task) return;
-      const speakerId =
-        cue?.id === id && cue.phase === "overdue"
-          ? pref.currentId
-          : task.companionId || pref.currentId;
-      const m =
-        pref.members.find((m) => m.id === speakerId) ||
-        pref.members.find((m) => m.id === pref.currentId);
+      const m = pref.members.find((m) => m.id === pref.currentId);
       if (m)
         setChat({
           id: m.id,
@@ -175,8 +169,7 @@ export function CompanionRack({
             task.completedAt !== null ||
             task.cancelledAt ||
             isQuiet(state, now) ||
-            (cue.phase === "near" &&
-              reminderPhase(task, state, now) !== "near") ||
+            reminderPhase(task, state, now) !== cue.phase ||
             (!cue.pursuit && !pref.enabled))
         ) {
           setCue(null);
@@ -231,14 +224,7 @@ export function CompanionRack({
         return;
       }
 
-      const m =
-        pref.members.find(
-          (m) =>
-            m.id ===
-            (next.dueAt <= now
-              ? pref.currentId
-              : next.companionId || pref.currentId),
-        ) || pref.members.find((m) => m.id === pref.currentId);
+      const m = pref.members.find((m) => m.id === pref.currentId);
       if (!m) return;
       const phase = reminderPhase(next, state, now) as "near" | "overdue";
       pending.current = true;

@@ -162,7 +162,12 @@ namespace Clothesline {
     }
     void ShowBin() {
       double x = GetLeft(selectedCard)+PaperWidth/2;
-      binCenter = new Point(Math.Max(34,Math.Min(Width-34,x+(x>Width/2?-116:116))),Height-39);
+      if(Vertical){
+        double y=GetTop(selectedCard)+153;
+        binCenter=new Point(edge==RackEdge.Left?Width-32:32,Math.Max(34,Math.Min(Height-39,y)));
+      }else{
+        binCenter=new Point(Math.Max(34,Math.Min(Width-34,x+(x>Width/2?-116:116))),Height-39);
+      }
       bin=new Canvas {Width=56,Height=56,IsHitTestVisible=false};
       bin.Children.Add(new Ellipse { Width=56,Height=56,Fill=RackWindow.BrushOf("#F5FAFAFC"),Stroke=RackWindow.BrushOf("#D1D6E0") });
       var basket=new Path {Data=Geometry.Parse("M13,18 Q28,12 43,18 L38,42 Q28,47 18,42 Z M13,18 Q28,23 43,18 M21,24 L23,39 M28,25 L28,40 M35,24 L33,39"),Stroke=RackWindow.BrushOf("#2855A5"),StrokeThickness=2,StrokeLineJoin=PenLineJoin.Round};
@@ -170,7 +175,8 @@ namespace Clothesline {
       SetLeft(bin,binCenter.X-28); SetTop(bin,binCenter.Y-28); SetZIndex(bin,10); Children.Add(bin);
     }
     bool CanDrop(Point p) {
-      return (p-binCenter).Length<=35 || p.Y>RailTop+55+188+8 || p.Y<RailTop-6 || p.X<12 || p.X>Width-12;
+      return (p-binCenter).Length<=35 || p.Y>(Vertical?Height-6:RailTop+55+188+8)
+        || p.Y<(Vertical?6:RailTop-6) || p.X<12 || p.X>Width-12;
     }
     void MoveSheet(Point p) {
       if(gesture==Gesture.Pending){
@@ -184,7 +190,7 @@ namespace Clothesline {
         var delta=p-last;
         paperYaw.Angle=Math.Max(-19,Math.Min(19,(p.X-down.X)*.085+delta.X*.35));
         paperPitch.Angle=Math.Max(-12,Math.Min(12,-(p.Y-down.Y)*.055-delta.Y*.2));
-        gust=Math.Max(-4,Math.Min(4,delta.X*.14));StartSpring();
+        gust=Math.Max(-4,Math.Min(4,(Vertical?delta.Y:delta.X)*.14));StartSpring();
       }
       last=p;
       bin.Opacity=CanDrop(p)?1:.76;

@@ -3,7 +3,7 @@
 import { useRef, useEffect, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import {
-  countdown,
+  memoTime,
   categoryLabel,
   urgency,
   type LaundrySettings,
@@ -402,22 +402,11 @@ export function Clothesline({
                       <span className="memo-category">
                         {categoryLabel(task.category)}
                       </span>
-                      <span className="memo-reference">
-                        {"# " + task.id.slice(-6).toUpperCase()}
-                      </span>
                       <strong>{task.title}</strong>
-                      <time>
-                        {new Date(task.dueAt).toLocaleString("zh-CN", {
-                          month: "2-digit",
-                          day: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </time>
-                      <span className="memo-note">{task.note}</span>
+                      {task.note && <span className="memo-note">{task.note}</span>}
                       <em>{statusText[level]}</em>
                       <span className="memo-countdown">
-                        {now ? countdown(task.dueAt, now) : ""}
+                        {now ? memoTime(task, now) : ""}
                       </span>
                     </span>
                   </span>

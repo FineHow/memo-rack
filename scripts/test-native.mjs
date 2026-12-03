@@ -41,6 +41,9 @@ try {
   )?.[1];
   assert.ok(token, "Dashboard bridge token missing");
   assert.match(html, /晾一晾/);
+  const editor = await fetch(`${origin}/note-editor`);
+  assert.equal(editor.status, 200);
+  assert.ok((await editor.text()).includes(token), "standalone editor shares the native bridge");
   const report = await fetch(`${origin}/reports/accounts.html`);
   assert.equal(report.status, 404, "unrelated account report is not shipped");
   assert.doesNotMatch(html, /数据分析|账号数据分析/);
@@ -61,10 +64,32 @@ try {
   );
   const initial = await (await fetch(`${origin}/api/laundry`)).json();
   assert.equal(initial.tasks.length, 1);
+  const draftHeaders = { "X-Clothesline-Token": token, "Content-Type": "application/json" };
+  const draftUrl = `${origin}/api/note-drafts`;
+  const draft = { title: "稍后再写", note: "未保存的详情" };
+  const writeDraft = (value) => fetch(draftUrl, {
+    method: "POST", headers: draftHeaders, body: JSON.stringify({ key: "new", draft: value }),
+  });
+  const readDraft = () => fetch(draftUrl + "?key=new", { headers: draftHeaders }).then((res) => res.json());
+  assert.equal((await writeDraft(draft)).status, 200);
+  assert.deepEqual(await readDraft(), draft);
+  assert.equal((await writeDraft(null)).status, 200);
+  assert.equal(await readDraft(), null);
+  const eventController = new AbortController();
+  const events = await fetch(`${origin}/api/laundry/events`, { signal: eventController.signal });
+  assert.equal(events.headers.get("Content-Type"), "text/event-stream");
+  const changes = events.body.getReader();
+  assert.match(Buffer.from((await changes.read()).value).toString(), /data: changed/);
   assert.equal(
     (await request({ type: "complete", id: "native-test" })).status,
     200,
   );
+  const nextChange = Promise.race([
+    changes.read(), wait(1500).then(() => { throw new Error("Task change event did not arrive"); }),
+  ]);
+  try {
+    assert.match(Buffer.from((await nextChange).value).toString(), /data: changed/);
+  } finally { eventController.abort(); }
   assert.equal((await request({ type: "demo" })).status, 200);
   const state = await (await fetch(`${origin}/api/laundry`)).json();
   assert.equal(state.tasks.filter((t) => t.completedAt === null).length, 4);
@@ -96,7 +121,7 @@ try {
   assert.equal(pref.version, 2);
   const png =
     "data:image/png;base64," +
-    (await readFile("public/brand/rice.png")).toString("base64");
+    (await readFile("tests/fixtures/photos/astronaut.png")).toString("base64");
   const asset = (await change("asset", png)).ref;
   assert.match(asset, /^\/assets\/[a-f0-9]{64}\.png$/);
   assert.equal((await fetch(origin + asset)).status, 200);

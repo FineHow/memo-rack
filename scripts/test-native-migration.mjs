@@ -91,7 +91,7 @@ for (let pass = 0; pass < 2; pass++) {
       4,
       "member library is never truncated to display limit",
     );
-    assert.equal(state.displayedIds.length, 3);
+    assert.deepEqual(state.displayedIds, ["boss-b", "legacy-main", "photo-c", "extra-d"]);
     assert.equal(state.currentId, "boss-b");
     assert.equal(state.motion, "mirror");
     assert.equal(state.interval, 15);
@@ -118,6 +118,7 @@ for (let pass = 0; pass < 2; pass++) {
     );
     assert.equal(tasks.version, 2);
     assert.equal(tasks.tasks[0].dueAt, legacy.tasks[0].dueAt);
+    assert.equal(tasks.tasks[0].note, legacy.tasks[0].note);
     assert.equal(tasks.tasks[1].completedAt, legacy.tasks[1].completedAt);
     assert.equal(tasks.settings.urgentMinutes, 15);
     assert.equal(

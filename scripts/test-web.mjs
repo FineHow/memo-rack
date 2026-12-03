@@ -215,22 +215,93 @@ try {
 
   await capture("laundry-dashboard.png");
   await evaluate(`document.querySelector('.page-heading .primary').click()`);
-  await until(`document.querySelector('[role="dialog"] input')`, "task form");
-  await evaluate(
-    `(() => { const el = document.querySelector('[role="dialog"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '桌面同步测试'); el.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  const titleField = ".note-field input[required]";
+  const fill = (selector, value, type = "HTMLInputElement") => evaluate(
+    `(() => {const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(${type}.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`,
   );
-  await evaluate(
-    `document.querySelector('[role="dialog"] form').requestSubmit()`,
+  const clickText = (scope, value) => evaluate(
+    `[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(b=>b.textContent.trim()===${JSON.stringify(value)}).click()`,
   );
+  const key = async (value, code, modifiers = 0) => {
+    await call("Input.dispatchKeyEvent", { type:"keyDown", key:value, windowsVirtualKeyCode:code, modifiers });
+    await call("Input.dispatchKeyEvent", { type:"keyUp", key:value, windowsVirtualKeyCode:code, modifiers });
+  };
+  await until(`document.activeElement === document.querySelector('${titleField}')`, "automatic title focus");
+  await until("document.querySelector('.note-preview').textContent.includes('今天全天')", "all-day default");
+  assert.equal(await evaluate("document.querySelector('.note-primary').disabled"), true);
+  await call("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
+  await key("Enter", 13);
+  await wait(180);
+  assert.equal(await evaluate("!!document.querySelector('.note-dialog')"), true, "IME confirmation cannot submit the note");
+  await call("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  await evaluate("document.querySelector('.note-field input[required]').select()");
+  await call("Input.insertText", { text:"桌面同步测试" });
+  await clickText(".note-dialog", "指定时刻");
+  await evaluate(`(() => {
+    const e=document.querySelector('.note-time input');
+    const data = new DataTransfer();data.setData('text/plain','0000');
+    e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  })()`);
+  await until("document.querySelector('.note-preview').textContent.includes('该时间已过')", "past time feedback");
+  await clickText(".note-dialog", "改为明天");
+  await until("document.querySelector('.note-preview').textContent.includes('明天 00:00 截止')", "tomorrow shortcut");
+  await clickText(".note-dialog", "指定日期");
+  await call("Emulation.setDeviceMetricsOverride", { width: 570, height: 520, deviceScaleFactor: 1, mobile: false });
+  await evaluate("document.querySelector('.note-date-button').click()");
+  await until("document.querySelector('.note-calendar:popover-open')", "calendar opened");
+  assert.equal(await evaluate(`(() => {const r=document.querySelector('.note-calendar').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()`), true);
+  const focusedDay = await evaluate("document.activeElement.getAttribute('aria-label')");
+  await key("ArrowRight", 39);
+  await until(`document.activeElement.hasAttribute('data-calendar-focus') && document.activeElement.getAttribute('aria-label') !== ${JSON.stringify(focusedDay)}`, "calendar dates are navigable from the keyboard");
+  await key("Escape", 27);
+  await until("!document.querySelector('.note-calendar:popover-open') && document.querySelector('.note-dialog')", "Escape closes calendar first");
+  assert.equal(await evaluate(`(() => {const r=document.querySelector('.note-footer').getBoundingClientRect();return r.bottom <= innerHeight;})()`), true);
+  await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await clickText(".note-dialog", "快捷计时");
+  await clickText(".note-dialog", "自定义");
+  await fill('.note-stepper input[aria-label="分钟"]', "55");
+  await evaluate("document.querySelector('button[aria-label=增加分钟]').click()");
+  assert.equal(await evaluate("document.querySelector('.note-stepper input[aria-label=小时]').value"), "2");
+  assert.equal(await evaluate("document.querySelector('.note-stepper input[aria-label=分钟]').value"), "0");
+  await clickText(".note-dialog", "今天全天");
+  const details = "第一行\n第二行\n第三行\n第四行\n第五行";
+  await fill(".note-field textarea", details, "HTMLTextAreaElement");
+  await wait(230);
+  await capture("note-editor.png");
+  await clickText(".note-dialog", "再想想");
+  await until("!document.querySelector('.note-dialog')", "editor closes with draft");
+  await evaluate("document.querySelector('.page-heading .primary').click()");
+  await until("document.querySelector('.note-draft')", "draft persisted");
+  await clickText(".note-dialog", "恢复草稿");
+  assert.equal(await evaluate("document.querySelector('.note-field textarea').value"), details);
+  await key("Enter", 13, 2);
   await until(
     `!document.querySelector('[role="dialog"]') && document.querySelectorAll('.orbit-fixture').length === 5`,
-    "task saved",
+    "Ctrl+Enter saves the all-day note",
   );
   let state = await (await fetch(`${origin}/api/laundry`)).json();
-  assert.equal(
-    state.tasks.find((t) => t.title === "桌面同步测试")?.completedAt,
-    null,
-  );
+  const newNote = state.tasks.find((t) => t.title === "桌面同步测试");
+  assert.equal(newNote?.completedAt, null);
+  assert.equal(newNote?.allDay, true);
+  assert.equal(newNote?.priority, "normal");
+  assert.equal(newNote?.note, details);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.orbit-item[aria-label*=桌面同步测试] .memo-note')).webkitLineClamp"), "4");
+  const revisedDetails = details + "\n跨窗口变更";
+  const token = await evaluate("document.querySelector('meta[name=clothesline-native]').content");
+  const response = await fetch(`${origin}/api/laundry`, {
+    method: "POST",
+    headers: { "X-Clothesline-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "update", id: newNote.id, input: { ...newNote, note: revisedDetails } }),
+  });
+  assert.equal(response.status, 200);
+  const untilAt = Date.now() + 1500;
+  let synchronized = false;
+  while (Date.now() < untilAt) {
+    synchronized = await evaluate("document.querySelector('.orbit-item[aria-label*=桌面同步测试] .memo-note').textContent.includes('跨窗口变更')");
+    if (synchronized) break;
+    await wait(40);
+  }
+  assert.ok(synchronized, "a native write reaches the already-open board immediately");
   const noteSelector = '.orbit-item[aria-label*="桌面同步测试"] .memo-paper';
   await evaluate(
     `document.querySelector('${noteSelector}').scrollIntoView({block:'center',behavior:'instant'})`,
@@ -264,24 +335,17 @@ try {
     "roll remains visible in flight",
   );
   await until(
-    `document.querySelectorAll('.orbit-fixture').length === 4 && document.querySelector('.done-row')`,
+    `document.querySelectorAll('.orbit-fixture').length === 4`,
     "complete removes cloth",
   );
   await call("Page.reload");
   await until(
-    `document.querySelectorAll('.orbit-fixture').length === 4 && document.querySelector('button[aria-label="重新挂起：桌面同步测试"]')`,
-    "completion survives reload",
+    `document.querySelectorAll('.orbit-fixture').length === 4 && document.querySelector('.schedule-block')`,
+    "completion and schedule survive reload",
   );
-  await evaluate(
-    `document.querySelector('button[aria-label="重新挂起：桌面同步测试"]').click()`,
-  );
-  await until(
-    `document.querySelector('[aria-label="恢复任务"]')`,
-    "restore confirmation",
-  );
-  await evaluate(
-    `Array.from(document.querySelectorAll('[role=dialog] button')).find(b=>b.textContent.includes("确认恢复")).click()`,
-  );
+  await evaluate("document.querySelector('.schedule-block').click()");
+  await until("document.querySelector('.schedule-detail-done')?.textContent.includes('桌面同步测试')", "completed note is grey in the schedule");
+  await clickText(".schedule-detail", "撤销完成");
   await until(
     `document.querySelectorAll('.orbit-fixture').length === 5`,
     "restore cloth",
@@ -367,6 +431,23 @@ try {
     "mobile horizontal overflow",
   );
   await capture("laundry-mobile.png");
+  await call("Emulation.setDeviceMetricsOverride", { width: 570, height: 690, deviceScaleFactor: 1, mobile: false });
+  await call("Page.navigate", { url: `${origin}/note-editor?detail=${newNote.id}` });
+  await until("document.querySelectorAll('.note-detail-actions button').length === 3", "standalone details share the three task actions");
+  await clickText(".note-detail-actions", "修改便签");
+  await until("document.querySelector('.note-header h2')?.textContent === '修改便签'", "standalone edit uses the shared note dialog");
+  assert.equal(await evaluate("document.querySelector('.note-field textarea').value"), revisedDetails);
+  await clickText(".note-dialog", "1 小时");
+  await key("Enter", 13, 2);
+  for (let i = 0; i < 25; i++) {
+    state = await (await fetch(`${origin}/api/laundry`)).json();
+    if (state.tasks.find(t=>t.id===newNote.id)?.durationMinutes === 60) break;
+    await wait(100);
+  }
+  const updated = state.tasks.find(t=>t.id===newNote.id);
+  assert.equal(updated.durationMinutes, 60);
+  assert.equal(updated.allDay, false);
+  assert.equal(updated.priority, "normal");
   assert.deepEqual(errors, [], "runtime errors");
   console.log(
     "PASS: hydration, demo, drag-driven wind and damping, add, native data sync, complete, reload, restore, reduced motion, account analytics excluded, mobile layout, no runtime exceptions",

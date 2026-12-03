@@ -5,12 +5,18 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Path = System.Windows.Shapes.Path;
 
 namespace Clothesline {
   public sealed partial class RackScene : Canvas {
-    const double PaperWidth = 150, Space = 176, RailTop = 48;
+    const double PaperWidth = 150, Space = 176, RailTop = 48, RowSpace = 252, SideMargin = 14;
+    readonly Canvas frame = new Canvas { IsHitTestVisible = false };
+    readonly Canvas arms = new Canvas { IsHitTestVisible = false };
+    readonly Border rail, dragBand;
+    RackEdge edge;
+    bool Vertical { get { return edge == RackEdge.Left || edge == RackEdge.Right; } }
     readonly List<StackPanel> cards = new List<StackPanel>();
     bool still;
     readonly Action<string> select;
@@ -19,22 +25,26 @@ namespace Clothesline {
     readonly Stopwatch clock = Stopwatch.StartNew();
     Point down, last;
     double lastTime, lastFrame, gust, angle, speed;
+    StackPanel arriving;
+    double arrivalTime;
     bool dragged;
     string pressed;
     public double Offset { get; private set; }
     public RackScene(double width, int total, double offset, bool reduce, Action<string> onSelect, Action<string> onComplete) {
       Width=width; count=total; still=reduce; select=onSelect; complete=onComplete; ClipToBounds=true;
       Offset=offset;
-      var dragBand=new Border{Width=width-32,Height=61,Background=RackWindow.BrushOf("#01000000"),Cursor=Cursors.ScrollWE};
-      SetLeft(dragBand,16);SetTop(dragBand,RailTop);Children.Add(dragBand);
-      var bar=new Border { Width=width-32, Height=11, Background=RackWindow.Surface("chrome"), CornerRadius=new CornerRadius(3), Cursor=Cursors.Hand };
-      SetLeft(bar,16); SetTop(bar,RailTop); SetZIndex(bar,1); Children.Add(bar);
+      Children.Add(frame);SetZIndex(frame,-3);
+      Children.Add(arms);SetZIndex(arms,-2);
+      dragBand=new Border{Background=RackWindow.BrushOf("#01000000"),Cursor=Cursors.ScrollWE};
+      Children.Add(dragBand);SetZIndex(dragBand,-1);
+      rail=new Border { Background=RackWindow.Surface("chrome"), CornerRadius=new CornerRadius(3), Cursor=Cursors.ScrollWE };
+      SetZIndex(rail,1);Children.Add(rail);
       timer.Tick+=delegate { Advance(); }; Unloaded+=delegate { timer.Stop(); CloseFloatingPaper();CloseBuddyOverlay(); };
       IsVisibleChanged+=delegate{if(!IsVisible){CancelInteraction();}else if(!still && body!=null)StartSpring();};
       LostMouseCapture+=delegate(object sender,MouseEventArgs e) { if(e.OriginalSource==this && gesture!=Gesture.Finish)ResetPaper(); };
     }
     public void CancelInteraction(){
-      timer.Stop();if(puppet!=null&&puppet.IsMouseCaptured)puppet.ReleaseMouseCapture();if(IsMouseCaptured)ReleaseMouseCapture();ResetPaper();CloseFloatingPaper();CloseBuddyOverlay();pulling=false;flightTime=windupTime=outsideTime=smackTime=spin=impactTime=0;detached=false;bodyX=bodyY=velocityX=velocityY=headAngle=headSpeed=0;if(body!=null)DrawBuddy();timer.Stop();
+      arriving=null;timer.Stop();if(puppet!=null&&puppet.IsMouseCaptured)puppet.ReleaseMouseCapture();if(IsMouseCaptured)ReleaseMouseCapture();ResetPaper();CloseFloatingPaper();CloseBuddyOverlay();pulling=false;flightTime=windupTime=outsideTime=smackTime=spin=impactTime=0;detached=false;bodyX=bodyY=velocityX=velocityY=headAngle=headSpeed=0;if(body!=null)DrawBuddy();timer.Stop();
     }
     public void SetReducedMotion(bool value){
       if(still==value)return;still=value;
@@ -43,36 +53,103 @@ namespace Clothesline {
     }
     readonly List<RackScene> memberRigs=new List<RackScene>();
     readonly Dictionary<StackPanel,FrameworkElement> hookBacks=new Dictionary<StackPanel,FrameworkElement>();
-    double MemberSpan {get{return Space*memberRigs.Count;}}
-    double ContentSpan {get{return MemberSpan+Space*count;}}
-    double ClampOffset(double pos){return Math.Max(0,Math.Min(pos,ContentSpan-(Width-40)));}
+    double ContentSpan {
+      get {
+        int slots = memberRigs.Count+count;
+        return slots*(Vertical?RowSpace:Space);
+      }
+    }
+    double ViewSpan { get { return Vertical ? Height-SideMargin+6 : Width-40; } }
+    internal static double SideViewport(double available) {
+      // Keep complete rows visible at paging stops, including the space below the photo.
+      return Math.Max(1,Math.Floor((available-SideMargin+6)/RowSpace))*RowSpace+SideMargin-6;
+    }
+    public bool HasOverflow { get { return ContentSpan > ViewSpan; } }
+    double ClampOffset(double pos){return Math.Max(0,Math.Min(pos,ContentSpan-ViewSpan));}
     public bool DeferLayout {private get;set;}
     public void ScrollTo(double offset){Offset=ClampOffset(offset);ArrangeCards();}
-    public void Slide(double slots){ScrollTo(Offset+slots*Space);}
+    public void Slide(double slots){ScrollTo(Offset+slots*(Vertical?RowSpace:Space));}
     public void Reveal(FrameworkElement item,double width){
-      double left=GetLeft(item),delta=left<14?left-14:Math.Max(0,left+width+14-Width);
+      double first = Vertical ? GetTop(item)+(item is RackScene ? RailTop : 5) : GetLeft(item);
+      double end = Vertical ? first+RowSpace-20 : first+width;
+      double limit = Vertical ? Height : Width;
+      double delta=first<SideMargin?first-SideMargin:Math.Max(0,end+SideMargin-limit);
       if(delta!=0){Offset=ClampOffset(Offset+delta);ArrangeCards();}
+    }
+    public void Configure(RackEdge placement,double width,double height) {
+      if(edge==placement && Width==width && Height==height)return;
+      bool wasVertical=Vertical;
+      edge=placement;
+      if(wasVertical!=Vertical)
+        Offset=Vertical?Math.Floor(Offset/Space)*RowSpace:Math.Floor(Offset/RowSpace)*Space;
+      Width=width;Height=height;
+      frame.Children.Clear();
+      if(Vertical) {
+        SetLeft(rail,SideRailX-6);SetTop(rail,8);rail.Width=12;rail.Height=height-16;
+        SetLeft(dragBand,edge==RackEdge.Left?0:width-36);SetTop(dragBand,3);dragBand.Width=36;dragBand.Height=height-6;
+      } else {
+        SetLeft(rail,16);SetTop(rail,RailTop);rail.Width=width-32;rail.Height=11;
+        SetLeft(dragBand,16);SetTop(dragBand,RailTop);dragBand.Width=width-32;dragBand.Height=61;
+        if(edge==RackEdge.Bottom)DrawCasterFrame();
+      }
+      rail.Cursor=dragBand.Cursor=Vertical?Cursors.ScrollNS:Cursors.ScrollWE;
+      var material=(ImageBrush)rail.Background;
+      material.RelativeTransform=Vertical?new RotateTransform(90,.5,.5):Transform.Identity;
+      ArrangeCards();
+    }
+    double SideRailX { get { return edge==RackEdge.Left?16:Width-16; } }
+    void DrawCasterFrame() {
+      double foot=Height-22;
+      double left=Width*.13,right=Width*.87;
+      MetalLine(frame,left,foot-49,right,foot-49,5);
+      foreach(double x in new[]{left,right}){
+        MetalLine(frame,x,RailTop+6,x,foot-9,9);
+        MetalLine(frame,x-24,foot-9,x+24,foot-9,7);
+        foreach(double wheel in new[]{x-21,x+21}){
+          MetalLine(frame,wheel,foot-8,wheel,foot,4);
+          var tire=new Ellipse{Width=20,Height=20,Fill=RackWindow.BrushOf("#363A42"),Stroke=RackWindow.BrushOf("#191C23"),StrokeThickness=1.4};
+          var hub=new Ellipse{Width=8,Height=8,Fill=RackWindow.BrushOf("#B7BDC5"),Stroke=RackWindow.BrushOf("#6C7683"),StrokeThickness=1};
+          SetLeft(tire,wheel-10);SetTop(tire,foot-2);frame.Children.Add(tire);
+          SetLeft(hub,wheel-4);SetTop(hub,foot+4);frame.Children.Add(hub);
+        }
+      }
+    }
+    static void MetalLine(Canvas layer,double x1,double y1,double x2,double y2,double thickness) {
+      foreach(var stroke in new[]{RackWindow.BrushOf("#565E69"),RackWindow.BrushOf("#C2C8D0")})
+        layer.Children.Add(new Line{X1=x1,Y1=y1,X2=x2,Y2=y2,Stroke=stroke,
+          StrokeThickness=stroke.Color.R<100?thickness:Math.Max(1,thickness-3),
+          StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round});
     }
     void ArrangeCards(){
       if(DeferLayout)return;
       if(memberSlot){foreach(var card in cards)SetLeft(card,0);return;}
       Offset=ClampOffset(Offset);
-      double origin=Math.Max(20,(Width-ContentSpan)/2)-Offset;
-      double left=origin;
-      foreach(var rig in memberRigs){
-        double slot=Space;
-        SetLeft(rig,left+(slot-PaperWidth)/2);
-        SetTop(rig,0);
-        left+=slot;
-      }
+      arms.Children.Clear();
+      double origin=Math.Max(Vertical?SideMargin:20,((Vertical?Height:Width)-ContentSpan)/2)-Offset;
+      for(int i=0;i<memberRigs.Count;i++)PositionSlot(memberRigs[i],i,origin,true);
       for(int i=0;i<cards.Count;i++){
         var card=cards[i];
-        double x=origin+MemberSpan+(Space-PaperWidth)/2+i*Space;
-        SetLeft(card,x);
+        PositionSlot(card,memberRigs.Count+i,origin,false);
         FrameworkElement back;
-        if(hookBacks.TryGetValue(card,out back))SetLeft(back,x);
+        if(hookBacks.TryGetValue(card,out back)){SetLeft(back,GetLeft(card));SetTop(back,GetTop(card));}
       }
-      if(guestRig!=null&&memberRigs.Count>0)SetLeft(guestRig,GetLeft(memberRigs[0]));
+      if(guestRig!=null&&memberRigs.Count>0){
+        SetLeft(guestRig,GetLeft(memberRigs[0]));SetTop(guestRig,GetTop(memberRigs[0]));
+      }
+    }
+    void PositionSlot(FrameworkElement item,int slot,double origin,bool member) {
+      double cross = item is RackScene ? 0 : RailTop-5;
+      if(Vertical) {
+        double x=Width/2;
+        double anchor=origin+slot*RowSpace;
+        SetLeft(item,x-PaperWidth/2);
+        SetTop(item,anchor-(member?RailTop:5));
+        double end=member?x+(edge==RackEdge.Left?62:-62):x;
+        if(anchor>=8 && anchor<=Height-8)MetalLine(arms,SideRailX,anchor+2,end,anchor+2,6);
+      } else {
+        SetLeft(item,origin+slot*Space+(Space-PaperWidth)/2);
+        SetTop(item,cross);
+      }
     }
     static void Wire(Panel layer,string shape,double width){
       var contour=Geometry.Parse(shape);
@@ -97,6 +174,16 @@ namespace Clothesline {
       card.Children.Add(wire); card.Children.Add(sheet);
       cards.Add(card); Children.Add(card); SetTop(card,RailTop-5); SetZIndex(card,3);
       ArrangeCards();
+    }
+    public void AnimateNewMemo(string id) {
+      if (!IsVisible) return;
+      var card = cards.Find(item => Equals(item.Tag,id));
+      if (card == null) return;
+      Reveal(card,PaperWidth);
+      if (still) return;
+      arriving=card;
+      arrivalTime=clock.Elapsed.TotalSeconds;
+      if (!timer.IsEnabled) {lastFrame=arrivalTime;timer.Start();}
     }
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e){
       BeginPointer(e.GetPosition(this), e.OriginalSource as DependencyObject);
@@ -123,10 +210,10 @@ namespace Clothesline {
       if(!dragged && (p-down).Length<5) return;
       dragged=true;
       if(selectedSheet!=null){MoveSheet(p);return;}
-      double dx=p.X-last.X, now=clock.Elapsed.TotalSeconds;
-      Offset=ClampOffset(Offset-dx); ArrangeCards();
+      double along=Vertical?p.Y-last.Y:p.X-last.X, now=clock.Elapsed.TotalSeconds;
+      Offset=ClampOffset(Offset-along); ArrangeCards();
       if(!still) {
-        gust=Math.Max(-5,Math.Min(5,dx/Math.Max(.008,now-lastTime)/180));
+        gust=Math.Max(-5,Math.Min(5,along/Math.Max(.008,now-lastTime)/180));
         if(!timer.IsEnabled){lastFrame=now;timer.Start();}
       }
       last=p;lastTime=now;
@@ -152,10 +239,13 @@ namespace Clothesline {
       double now=clock.Elapsed.TotalSeconds,dt=Math.Min(.032,now-lastFrame);lastFrame=now;
       bool springActive=StepBuddy(dt);
       speed+=(gust*240-38*angle-5.6*speed)*dt;angle+=speed*dt;gust*=Math.Exp(-11*dt);
-      if(Math.Abs(gust)+Math.Abs(speed)+Math.Abs(angle)<.05){angle=speed=gust=0;if(!springActive)timer.Stop();}
+      double elapsed=clock.Elapsed.TotalSeconds-arrivalTime;
+      if(elapsed>.7)arriving=null;
+      if(Math.Abs(gust)+Math.Abs(speed)+Math.Abs(angle)<.05){angle=speed=gust=0;if(!springActive&&arriving==null)timer.Stop();}
       for(int i=0;i<cards.Count;i++) {
         var card=cards[i];if(card.Tag==null)continue;
         var surface=(TransformGroup)card.RenderTransform;double sway=card==selectedCard?0:Math.Max(-19,Math.Min(19,angle*(1+.05*(i%3))));
+        if(card==arriving&&card!=selectedCard)sway+=6*Math.Exp(-5*elapsed)*Math.Cos(15*elapsed);
         ((SkewTransform)surface.Children[1]).AngleY=sway*.42;
         ((RotateTransform)surface.Children[2]).Angle=sway;
         var scale=(ScaleTransform)surface.Children[0];scale.ScaleX=scale.ScaleY*Math.Cos(sway*.018);

@@ -21,7 +21,7 @@ import {
   Wind,
   X,
 } from "lucide-react";
-import { categoryLabel, CATEGORIES, countdown, urgency } from "@/lib/laundry";
+import { categoryLabel, CATEGORIES, memoTime, urgency } from "@/lib/laundry";
 import {
   dispatchLaundry,
   retryLaundry,
@@ -30,9 +30,10 @@ import {
   useLaundry,
 } from "@/lib/laundry-store";
 import { Clothesline } from "./clothesline";
-import { Modal, TaskDetail, TaskForm } from "./laundry-dialogs";
+import { Modal, TaskDetail } from "./laundry-dialogs";
 import { CompanionRack } from "./companion-rack";
-import { TaskHistory } from "./task-history";
+import { TaskSchedule } from "./task-schedule";
+import { CreateNoteDialog } from "./create-note-dialog";
 import { isQuiet } from "@/lib/reminders";
 import { StudioDetails } from "./studio-details";
 import { CompanionPanel } from "./companion-panel";
@@ -205,7 +206,7 @@ export function Workbench() {
                 onClick={async () => {
                   await perform(
                     { type: "restore", id: undoId },
-                    "已撤销完成，截止时间和搭子已恢复",
+                    "已撤销完成，便签已挂回",
                   );
                   setUndoId("");
                 }}
@@ -475,7 +476,7 @@ export function Workbench() {
                           className={`row-time ${now ? urgency(task, now, state.settings.urgentMinutes) : "calm"}`}
                         >
                           <Clock3 size={12} />
-                          {now ? countdown(task.dueAt, now) : "--:--:--"}
+                          {now ? memoTime(task, now) : "--:--:--"}
                         </span>
                         <button
                           className="icon-button"
@@ -505,7 +506,7 @@ export function Workbench() {
                   )}
                 </div>
               </section>
-              <TaskHistory notify={notify} />
+              <TaskSchedule tasks={state.tasks} now={now} openTask={setSelectedId} notify={notify} />
             </div>
           </div>
           {section !== "board" && <CompanionPanel />}
@@ -539,7 +540,10 @@ export function Workbench() {
         </div>
       )}
       {(dialog === "add" || editing) && (
-        <TaskForm task={editing} close={close} notify={notify} />
+        <CreateNoteDialog
+          key={editing?.id ?? "new"} task={editing} recentCategory={state.recentCategory}
+          reducedMotion={state.settings.reducedMotion} close={close} notify={notify}
+        />
       )}
       {selected && !editing && (
         <TaskDetail

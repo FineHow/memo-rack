@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./dashboard.css";
+import "./notes.css";
 
 export const metadata: Metadata = {
   title: "晾一晾 v1.0 · 像素无限工作室",

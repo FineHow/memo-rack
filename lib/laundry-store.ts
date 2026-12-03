@@ -61,11 +61,46 @@ let snapshot = initial;
 let initializing: Promise<void> | undefined;
 let writeGeneration = 0;
 let liveBound = false;
+let refreshing = false;
+let nativeRefreshPending = false;
 let writeQueue: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 function publish(state: LaundryState, error = "") {
   snapshot = { state, ready: true, error };
   for (const listener of listeners) listener();
+}
+async function refreshNative() {
+  nativeRefreshPending = true;
+  if (refreshing || snapshot.saving) return;
+  refreshing = true;
+  try {
+    while (nativeRefreshPending && !snapshot.saving) {
+      nativeRefreshPending = false;
+      const generation = writeGeneration;
+      try {
+        const state = await nativeRequest();
+        if (
+          generation === writeGeneration &&
+          !snapshot.saving &&
+          (JSON.stringify(state) !== JSON.stringify(snapshot.state) ||
+            snapshot.error)
+        )
+          publish(state);
+      } catch {
+        if (
+          generation === writeGeneration &&
+          !snapshot.saving &&
+          !snapshot.error
+        )
+          publish(
+            snapshot.state,
+            "本地便签架已断开，请重开 Windows 端并刷新页面",
+          );
+      }
+    }
+  } finally {
+    refreshing = false;
+  }
 }
 async function initialize() {
   if (initializing) return initializing;
@@ -74,25 +109,16 @@ async function initialize() {
       if (nativeToken()) {
         publish(await nativeRequest());
         liveBound = true;
+        const updates = new EventSource("/api/laundry/events");
+        updates.onmessage = () => {
+          void refreshNative();
+        };
+        updates.onerror = () => {
+          void refreshNative();
+        };
         setInterval(() => {
-          if (snapshot.saving) return;
-          const generation = writeGeneration;
-          void nativeRequest()
-            .then((state) => {
-              if (generation !== writeGeneration || snapshot.saving) return;
-              if (
-                JSON.stringify(state) !== JSON.stringify(snapshot.state) ||
-                snapshot.error
-              )
-                publish(state);
-            })
-            .catch(() => {
-              if (generation !== writeGeneration || snapshot.saving) return;
-              publish(
-                snapshot.state,
-                "桌面便签架已断开，请重新打开 Windows 程序后刷新页面",
-              );
-            });
+          if (updates.readyState !== EventSource.OPEN || snapshot.error)
+            void refreshNative();
         }, 2000);
       } else {
         let raw = window.localStorage.getItem(KEY);
@@ -183,6 +209,8 @@ async function executeCommand(command: LaundryCommand) {
     snapshot = { ...snapshot, saving: false };
     for (const l of listeners) l();
     throw storageError(e);
+  } finally {
+    if (nativeRefreshPending) void refreshNative();
   }
 }
 export function useLaundry() {

@@ -194,7 +194,17 @@ try {
   await evaluate(
     `window.__heldReady=false;window.fetch=async(url,options)=>{const response=await window.__fetch(url,options);if(String(url)==='/api/laundry'&&!options?.method&&!window.__heldReady){window.__heldReady=true;return new Promise(resolve=>window.__releaseRead=()=>resolve(response));}return response;}`,
   );
-  await until(`window.__heldReady`, "old polling response held");
+  const token = await evaluate(
+    `document.querySelector('meta[name="clothesline-native"]').content`,
+  );
+  const nativeCommand = (command) => fetch(origin + "/api/laundry", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Clothesline-Token": token, Origin: origin },
+    body: JSON.stringify(command),
+  });
+  const { settings } = await fetch(origin + "/api/laundry").then((res) => res.json());
+  assert.equal((await nativeCommand({ type: "settings", input: settings })).status, 200);
+  await until(`window.__heldReady`, "updated native state read is held");
   await evaluate(
     `document.querySelectorAll('nav[aria-label="主导航"] button')[0].click()`,
   );
@@ -203,10 +213,10 @@ try {
     "board navigation complete",
   );
   await evaluate(`document.querySelector('.page-heading .primary').click()`);
-  await until(`document.querySelector('[role=dialog] form')`, "task form");
-  await fill("[role=dialog] input", "晚到读取不覆盖新任务");
+  await until(`document.querySelector('form.note-dialog')`, "task form");
+  await fill(".note-field input[required]", "晚到读取不覆盖新任务");
   await evaluate(
-    `document.querySelector('[role=dialog] form').requestSubmit()`,
+    `document.querySelector('form.note-dialog').requestSubmit()`,
   );
   await until(`document.querySelector('.task-row')`, "task committed");
   await evaluate(`window.__releaseRead();window.fetch=window.__fetch`);
@@ -235,17 +245,7 @@ try {
     `!document.querySelector('.companion-page .form-error')`,
     "companion store initial retry",
   );
-  const token = await evaluate(
-    `document.querySelector('meta[name="clothesline-native"]').content`,
-  );
-  const inserted = await fetch(origin + "/api/laundry", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Clothesline-Token": token,
-      Origin: origin,
-    },
-    body: JSON.stringify({
+  const inserted = await nativeCommand({
       type: "add",
       id: "after-initial-recovery",
       input: {
@@ -255,12 +255,11 @@ try {
         color: "sage",
         dueAt: Date.now() + 3600000,
       },
-    }),
   });
   assert.equal(inserted.status, 200);
   await until(
     `document.querySelector('nav .nav-count')?.textContent==='2'`,
-    "polling subscribed after initial failure retry",
+    "realtime updates subscribe after initial failure retry",
   );
   await call("Page.removeScriptToEvaluateOnNewDocument", {
     identifier: preload.identifier,

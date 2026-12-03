@@ -182,7 +182,7 @@ namespace Clothesline {
       bool enabled=friends.enabled&&!Rules.Quiet(state,now);
       if(activeCueId!=null){
         var current=state.tasks.FirstOrDefault(t=>t.id==activeCueId);
-        if((!pursuitRequested&&!enabled)||Rules.Quiet(state,now)||current==null||current.completedAt.HasValue||current.cancelledAt.HasValue)StopActiveCue();
+        if((!pursuitRequested&&!enabled)||current==null||Rules.Phase(current,state,now)!=activePhase)StopActiveCue();
         else if(activePhase=="overdue"){
           bool pursue=pursuitRequested&&!ReducedMotion;
           if(showingPursuit!=pursue||activeMemberId!=friends.currentId){
@@ -203,7 +203,7 @@ namespace Clothesline {
       ShowCue(task,phase,now);
     }
     Friend CueMember(Todo task,string phase){
-      var id=phase=="overdue"||String.IsNullOrEmpty(task.companionId)?friends.currentId:task.companionId;
+      var id=friends.currentId;
       return friends.members.FirstOrDefault(f=>f.id==id)??friends.members.FirstOrDefault(f=>f.id==friends.currentId);
     }
     void ShowCue(Todo task,string phase,double now,bool? keepPursuit=null){
@@ -229,7 +229,7 @@ namespace Clothesline {
         match.Groups[1].Value=="姓名"?m.name:match.Groups[1].Value=="任务名"?(task==null?"眼前这件事":task.title):remaining);
     }
     string Chat(Friend m){
-      var task=state.tasks.Where(t=>!t.completedAt.HasValue&&!t.cancelledAt.HasValue&&(String.IsNullOrEmpty(t.companionId)?friends.currentId:t.companionId)==m.id).OrderBy(t=>t.dueAt).FirstOrDefault();
+      var task=state.tasks.Where(t=>!t.completedAt.HasValue&&!t.cancelledAt.HasValue&&friends.currentId==m.id).OrderBy(t=>t.dueAt).FirstOrDefault();
       return Speech(m,"chat",task,Rules.Now());
     }
     void IdleChat(double now){
@@ -276,12 +276,13 @@ namespace Clothesline {
   }
   public sealed partial class RackScene {
     bool memberSlot,present=true;
+    RackScene parentRack;
     int alarm,seat;
     string alarmMotion="spin";
     RackScene guestRig;
     public RackScene AddMember(FrameworkElement art,double[] anchors,bool speaker,Func<string> next,bool guest=false){
       bool replace=guest&&memberRigs.Count>0;
-      var rig=new RackScene(PaperWidth,1,0,still,select,complete){Height=310,ClipToBounds=false,memberSlot=true};
+      var rig=new RackScene(PaperWidth,1,0,still,select,complete){Height=310,ClipToBounds=false,memberSlot=true,parentRack=this};
       rig.Children.Clear();Children.Add(rig);
       if(replace)guestRig=rig;else memberRigs.Add(rig);
       rig.HangCompanion(art,170,anchors,next);SetZIndex(rig,4);ArrangeCards();return rig;
@@ -480,11 +481,16 @@ namespace Clothesline {
     internal void AddSortGrip(){
       var grip=new Border{Width=buddySize*.62,Height=23,Background=Brushes.Transparent,Cursor=Cursors.SizeWE,ForceCursor=true,ToolTip="沿杆拖动挂钩，调整搭子顺序"};
       SetLeft(grip,(PaperWidth-grip.Width)/2);SetTop(grip,-8);puppet.Children.Add(grip);
-      double start=0;
-      grip.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){start=e.GetPosition(this).X;grip.CaptureMouse();e.Handled=true;};
+      Point start=new Point();
+      grip.MouseEnter+=delegate{grip.Cursor=parentRack.Vertical?Cursors.SizeNS:Cursors.SizeWE;};
+      grip.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){start=e.GetPosition(parentRack);grip.CaptureMouse();e.Handled=true;};
       grip.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){
         if(!grip.IsMouseCaptured)return;
-        int delta=(int)Math.Round((e.GetPosition(this).X-start)/Space);grip.ReleaseMouseCapture();e.Handled=true;
+        var end=e.GetPosition(parentRack);
+        int delta=parentRack.Vertical
+          ? (int)Math.Round((end.Y-start.Y)/RowSpace)
+          : (int)Math.Round((end.X-start.X)/Space);
+        grip.ReleaseMouseCapture();e.Handled=true;
         if(delta!=0)Dispatcher.BeginInvoke(new Action(()=>shiftSlot(delta)));
       };
     }
@@ -551,8 +557,9 @@ namespace Clothesline {
       DrawBuddy();
       if(buddyOverlay!=null){
         // Hand back to the live rack as soon as the whole returning character fits.
-        var bounds=body.TransformToAncestor(this).TransformBounds(new Rect(0,0,buddySize,buddySize));
-        if((!detached || Math.Abs(bodyX)+Math.Abs(bodyY)<5) && new Rect(0,0,ActualWidth,ActualHeight).Contains(bounds) || !moving){detached=false;spin=0;CloseBuddyOverlay();DrawBuddy();}
+        var viewport=parentRack!=null&&parentRack.Vertical?parentRack:this;
+        var bounds=body.TransformToAncestor(viewport).TransformBounds(new Rect(0,0,buddySize,buddySize));
+        if((!detached || Math.Abs(bodyX)+Math.Abs(bodyY)<5) && new Rect(0,0,viewport.ActualWidth,viewport.ActualHeight).Contains(bounds) || !moving){detached=false;spin=0;CloseBuddyOverlay();DrawBuddy();}
         else DrawBuddyOverlay();
       }
       return true;

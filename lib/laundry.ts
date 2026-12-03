@@ -7,6 +7,14 @@ export const COLORS = [
   "ivory",
 ] as const;
 export const CATEGORIES = ["工作", "生活", "灵感", "健康"] as const;
+export const PRIORITY_COLORS = {
+  urgent: "peach",
+  important: "butter",
+  normal: "blue",
+  low: "sage",
+} as const;
+export type Priority = keyof typeof PRIORITY_COLORS;
+export type DeadlineMode = "duration" | "time" | "date";
 const categoryNames: Record<string, string> = {
   工作: "WORK",
   生活: "LIFE",
@@ -23,6 +31,10 @@ export type LaundryTask = {
   category: (typeof CATEGORIES)[number];
   color: (typeof COLORS)[number];
   dueAt: number;
+  deadlineMode?: DeadlineMode | null;
+  allDay?: boolean;
+  durationMinutes?: number | null;
+  priority?: Priority | null;
   createdAt: number;
   completedAt: number | null;
   demo?: boolean;
@@ -42,17 +54,31 @@ export type LaundrySettings = {
 };
 export type LaundryState = {
   version: 2;
+  recentCategory?: LaundryTask["category"] | null;
   currentTaskId?: string | null;
   tasks: LaundryTask[];
   settings: LaundrySettings;
 };
 export type TaskInput = Pick<
   LaundryTask,
-  "title" | "note" | "category" | "color" | "dueAt" | "companionId"
+  | "title"
+  | "note"
+  | "category"
+  | "color"
+  | "dueAt"
+  | "companionId"
+  | "deadlineMode"
+  | "allDay"
+  | "durationMinutes"
+  | "priority"
 >;
 export type LaundryCommand =
-  | { type: "add"; input: TaskInput; id: string }
-  | { type: "update"; id: string; input: TaskInput }
+  | {
+      type: "add" | "update";
+      input: TaskInput;
+      id: string;
+      restartDeadline?: boolean;
+    }
   | {
       type: "complete" | "restore" | "cancel" | "snooze" | "start" | "stop";
       id: string;
@@ -81,6 +107,20 @@ function validateInput(input: TaskInput) {
     throw new Error("备注最多 500 字");
   if (!CATEGORIES.includes(input.category) || !COLORS.includes(input.color))
     throw new Error("请选择有效的纸色和分类");
+  if (
+    (input.priority != null &&
+      (!Object.hasOwn(PRIORITY_COLORS, input.priority) ||
+        PRIORITY_COLORS[input.priority] !== input.color)) ||
+    (input.deadlineMode != null &&
+      !["duration", "time", "date"].includes(input.deadlineMode)) ||
+    (input.allDay && input.deadlineMode !== "duration") ||
+    (input.durationMinutes != null &&
+      (input.deadlineMode !== "duration" ||
+        input.allDay ||
+        !Number.isSafeInteger(input.durationMinutes) ||
+        input.durationMinutes < 1))
+  )
+    throw new Error("便签的时间模式或重要程度无效");
   if (
     !Number.isFinite(input.dueAt) ||
     input.dueAt < 0 ||
@@ -146,7 +186,16 @@ export function validateState(value: unknown): LaundryState {
     (!Number.isFinite(settings.quietUntil) || settings.quietUntil < 0)
   )
     throw Error("安静期限损坏");
-  return { ...state, version: 2, tasks };
+  const recentCategory = CATEGORIES.includes(state.recentCategory!)
+    ? state.recentCategory
+    : (tasks.reduce<LaundryTask | undefined>(
+        (latest, task) =>
+          !task.demo && (!latest || task.createdAt >= latest.createdAt)
+            ? task
+            : latest,
+        undefined,
+      )?.category ?? null);
+  return { ...state, version: 2, tasks, recentCategory };
 }
 export function applyCommand(
   state: LaundryState,
@@ -155,10 +204,9 @@ export function applyCommand(
 ): LaundryState {
   let next: LaundryState;
   switch (command.type) {
-    case "add":
-      validateInput(command.input);
-      if (command.input.dueAt <= now)
-        throw new Error("新待办的截止时间需要晚于现在");
+    case "add": {
+      const input = resolveTaskInput(command.input, now, true);
+      if (input.dueAt <= now) throw new Error("新待办的截止时间需要晚于现在");
       if (
         typeof command.id !== "string" ||
         !command.id ||
@@ -167,11 +215,12 @@ export function applyCommand(
         throw new Error("待办编号重复");
       next = {
         ...state,
+        recentCategory: input.category,
         tasks: [
           ...state.tasks,
           {
-            ...command.input,
-            title: command.input.title.trim(),
+            ...input,
+            title: input.title.trim(),
             id: command.id,
             createdAt: now,
             completedAt: null,
@@ -179,16 +228,44 @@ export function applyCommand(
         ],
       };
       break;
+    }
     case "update": {
-      validateInput(command.input);
+      const input = resolveTaskInput(
+        command.input,
+        now,
+        command.restartDeadline,
+      );
       const task = state.tasks.find((t) => t.id === command.id);
       if (!task || task.completedAt !== null || task.cancelledAt)
         throw new Error("只能编辑还挂在便签架上的待办");
+      const rescheduled =
+        Boolean(command.restartDeadline) ||
+        task.dueAt !== input.dueAt ||
+        Boolean(task.allDay) !== Boolean(input.allDay);
+      if (rescheduled && input.dueAt <= now)
+        throw new Error("新的截止时间需要晚于现在");
       next = {
         ...state,
+        recentCategory: input.category,
+        ...(rescheduled && state.currentTaskId === task.id
+          ? { currentTaskId: null }
+          : {}),
         tasks: state.tasks.map((t) =>
           t.id === command.id
-            ? { ...t, ...command.input, title: command.input.title.trim() }
+            ? {
+                ...t,
+                ...input,
+                title: input.title.trim(),
+                ...(rescheduled
+                  ? {
+                      snoozedUntil: 0,
+                      lastReminderAt: 0,
+                      lastReminderPhase: "",
+                      nextReminderAt: 0,
+                      cooldownUntil: 0,
+                    }
+                  : {}),
+              }
             : t,
         ),
       };
@@ -227,7 +304,14 @@ export function applyCommand(
                         cancelledAt: null,
                         snoozedUntil: 0,
                         cooldownUntil: now + 1000,
-                        ...(command.dueAt ? { dueAt: command.dueAt } : {}),
+                        ...(command.dueAt
+                          ? {
+                              dueAt: command.dueAt,
+                              deadlineMode: "date",
+                              allDay: false,
+                              durationMinutes: null,
+                            }
+                          : {}),
                       }
                     : {}),
                 completedAt:
@@ -340,16 +424,65 @@ export function applyCommand(
   }
   return validateState(next);
 }
+function resolveTaskInput(input: TaskInput, now: number, restart = false) {
+  validateInput(input);
+  if (!restart) return input;
+  if (input.allDay) return { ...input, dueAt: localDay(now, 1).getTime() };
+  if (input.durationMinutes)
+    return { ...input, dueAt: now + input.durationMinutes * 60000 };
+  return input;
+}
+export function localDay(timestamp: number, offset = 0) {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + offset);
+  return date;
+}
+export const clockLabel = (timestamp: number) =>
+  new Date(timestamp).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+export function dateLabel(timestamp: number) {
+  const date = new Date(timestamp);
+  return `${date.getMonth() + 1}月${date.getDate()}日 周${"日一二三四五六"[date.getDay()]}`;
+}
+export function namedDay(timestamp: number, now: number) {
+  const day = localDay(timestamp).getTime();
+  if (day === localDay(now).getTime()) return "今天";
+  if (day === localDay(now, 1).getTime()) return "明天";
+  const date = new Date(timestamp);
+  const label = dateLabel(timestamp);
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? label
+    : `${date.getFullYear()}年${label}`;
+}
+export function deadlineLabel(task: LaundryTask, now: number) {
+  if (task.allDay) {
+    const day = namedDay(task.dueAt - 1, now);
+    return day === "今天" ? "今天全天" : `${day} 全天`;
+  }
+  return `${namedDay(task.dueAt, now)} ${clockLabel(task.dueAt)} 截止`;
+}
+export function memoTime(task: LaundryTask, now: number) {
+  return !task.allDay &&
+    (task.deadlineMode == null || task.deadlineMode === "duration")
+    ? countdown(task.dueAt, now)
+    : deadlineLabel(task, now);
+}
 export type Urgency = "calm" | "soon" | "urgent" | "overdue";
 export function urgency(task: LaundryTask, now: number, minutes = 15): Urgency {
   const remaining = task.dueAt - now;
   return remaining <= 0
     ? "overdue"
-    : remaining <= minutes * 60000
-      ? "urgent"
-      : remaining <= 3600000
-        ? "soon"
-        : "calm";
+    : task.allDay
+      ? "calm"
+      : remaining <= minutes * 60000
+        ? "urgent"
+        : remaining <= 3600000
+          ? "soon"
+          : "calm";
 }
 export function countdown(dueAt: number, now: number) {
   const seconds = Math.max(0, Math.ceil(Math.abs(dueAt - now) / 1000));

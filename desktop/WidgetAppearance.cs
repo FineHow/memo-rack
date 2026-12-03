@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,6 +15,9 @@ namespace Clothesline {
     public double scale {get;set;}
     public double? left {get;set;}
     public double? top {get;set;}
+    public RackEdge edge {get;set;}
+    public string screen {get;set;}
+    public bool edgeHidden {get;set;}
     public bool companion {get;set;}
     public bool customFace {get;set;}
     public string template {get;set;}
@@ -49,60 +53,34 @@ namespace Clothesline {
     }
     readonly Canvas rigSurface=new Canvas();
     readonly System.Windows.Shapes.Line[] suspension={new System.Windows.Shapes.Line(),new System.Windows.Shapes.Line()};
-    double rackDrop;
-    void PositionRack(double left,double rackTop){
-      var source=PresentationSource.FromVisual(this);
-      var m=source==null?Matrix.Identity:source.CompositionTarget.TransformToDevice;
-      var area=System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)((left+Width/2)*m.M11),(int)((rackTop+18)*m.M22))).WorkingArea;
-      Left=Math.Max(area.Left/m.M11-Width/2+40,Math.Min(left,area.Right/m.M11-Width/2-40));
-      Top=area.Top/m.M22;
-      rackDrop=Math.Max(0,Math.Min(rackTop-Top,area.Height/m.M22-75*prefs.scale));
-      if(rackDrop<12*prefs.scale)rackDrop=0;
-      Canvas.SetTop(root,rackDrop);Height=rackDrop+330*prefs.scale;
-      for(int i=0;i<2;i++){
-        var line=suspension[i];line.X1=line.X2=Width*(i==0?.15:.85);line.Y1=0;line.Y2=rackDrop+51*prefs.scale;
-        line.StrokeThickness=2.5*prefs.scale;
-      }
-    }
-    void WireRackGrip(FrameworkElement grip){
-      Point start=new Point();double x=0,y=0;
-      grip.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){
-        start=grip.PointToScreen(e.GetPosition(grip));x=Left;y=Top+rackDrop;grip.CaptureMouse();e.Handled=true;
-      };
-      grip.MouseMove+=delegate(object sender,MouseEventArgs e){if(!grip.IsMouseCaptured)return;
-        var delta=grip.PointToScreen(e.GetPosition(grip))-start;
-        var d=PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice.Transform(delta);
-        PositionRack(x+d.X,y+d.Y);};
-      grip.MouseLeftButtonUp+=delegate{if(grip.IsMouseCaptured){grip.ReleaseMouseCapture();SaveAppearance();}};
-    }
     void LoadAppearance(){
       prefs=new WidgetPreferences();
       if(File.Exists(SettingsPath))try { prefs=new JavaScriptSerializer().Deserialize<WidgetPreferences>(File.ReadAllText(SettingsPath))??prefs; }
       catch(Exception e){System.Diagnostics.Debug.WriteLine(e);}
       foreach(var line in suspension){line.Stroke=new LinearGradientBrush(BrushOf("#555760").Color,BrushOf("#C1C5CE").Color,0);line.IsHitTestVisible=false;Panel.SetZIndex(line,-1);rigSurface.Children.Add(line);}
-      logicalWidth=Width;
-      ApplySize(prefs.scale);
-      if(prefs.left.HasValue && prefs.top.HasValue){Left=prefs.left.Value;Top=prefs.top.Value;}
-      SourceInitialized+=delegate{if(Left>-9000)KeepHandleVisible();else PositionTestCords();};
+      prefs.scale=Double.IsNaN(prefs.scale)?1:Math.Max(.55,Math.Min(1.65,prefs.scale));
+      if(!Enum.IsDefined(typeof(RackEdge),prefs.edge))prefs.edge=RackEdge.Top;
+      rackEdge=prefs.edge;
+      SizeRack(SystemParameters.WorkArea);
+      Width=rackExtent.Width; Height=rackExtent.Height; Canvas.SetTop(root,0);
+      var initial=new Point(prefs.left??SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-Width)/2,
+        prefs.top??SystemParameters.WorkArea.Top);
+      SourceInitialized+=delegate {
+        var screen=System.Windows.Forms.Screen.AllScreens.FirstOrDefault(item=>item.DeviceName==prefs.screen)
+          ?? ScreenAt(initial+new Vector(Width/2,18));
+        bool capture=Left==-10000 && Top==-10000;
+        PositionRack(screen,rackEdge,initial);
+        if(capture){Left=-10000;Top=-10000;}
+      };
     }
-    void PositionTestCords(){
-      for(int i=0;i<2;i++){suspension[i].X1=suspension[i].X2=Width*(i==0?.15:.85);suspension[i].Y2=51*prefs.scale;suspension[i].StrokeThickness=2.5*prefs.scale;}
-    }
-    void KeepHandleVisible(){PositionRack(Left,Top+rackDrop);}
     void SaveAppearance(){
-      prefs.left=Left;prefs.top=Top+rackDrop;
+      if(rackScreen!=null){
+        prefs.left=rackOrigin.X;prefs.top=rackOrigin.Y;
+        prefs.screen=rackScreen.DeviceName;prefs.edge=rackEdge;
+      }
       string temp=SettingsPath+".tmp";
       File.WriteAllText(temp,new JavaScriptSerializer().Serialize(prefs));
       if(File.Exists(SettingsPath))File.Replace(temp,SettingsPath,null);else File.Move(temp,SettingsPath);
-    }
-    void ApplySize(double scale){
-      prefs.scale=Math.Max(.55,Math.Min(1.65,scale));
-      root.Width=logicalWidth;root.Height=330;root.LayoutTransform=new ScaleTransform(prefs.scale,prefs.scale);
-      Width=logicalWidth*prefs.scale;Height=330*prefs.scale;
-    }
-    void Zoom(double direction){
-      double mid=Left+Width/2;
-      ApplySize(prefs.scale+direction*.1);Left=mid-Width/2;KeepHandleVisible();SaveAppearance();
     }
     FrameworkElement Buddy(double size, ImageSource overrideFace,string template=null,string sticker=null,bool useProfile=true){
       template=template??prefs.template;
@@ -181,7 +159,7 @@ namespace Clothesline {
       panel.Children.Add(Btn("我的搭子 · 统一照片编辑器",()=>{dialog.Close();OpenUrl(host.Origin+"/#companions");}));
       panel.Children.Add(Text("照片、造型和提醒方式在同一编辑器保存后同步。",12,"#586659"));
       panel.Children.Add(Text("桌面缩放",13,"#25262A"));var slider=new Slider{Minimum=.55,Maximum=1.65,Value=prefs.scale,Margin=new Thickness(4,10,4,15)};
-      slider.ValueChanged+=delegate{ApplySize(slider.Value);KeepHandleVisible();};panel.Children.Add(slider);dialog.Closed+=delegate{SaveAppearance();};ShowSheet(dialog,panel);
+      slider.ValueChanged+=delegate{ResizeRack(slider.Value);};panel.Children.Add(slider);dialog.Closed+=delegate{SaveAppearance();};ShowSheet(dialog,panel);
     }
     void ShowSheet(Window window,FrameworkElement body){
       window.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Parse(@"

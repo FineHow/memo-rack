@@ -74,7 +74,7 @@ namespace Clothesline {
     public static string Phase(Todo t,State s,double now){
       if(t.completedAt.HasValue)return "completed";if(t.cancelledAt.HasValue)return "cancelled";if(Quiet(s,now))return "quiet";
       if(t.snoozedUntil>now)return s.currentTaskId==t.id?"processing":"snoozed";
-      return now>=t.dueAt?"overdue":t.dueAt-now<=s.settings.urgentMinutes*60000?"near":"normal";
+      return now>=t.dueAt?"overdue":!t.allDay&&t.dueAt-now<=s.settings.urgentMinutes*60000?"near":"normal";
     }
     public static Todo NextReminder(State s,double now){return s.tasks.Where(t=>{
       var phase=Phase(t,s,now);return (phase=="near"||phase=="overdue")&&t.cooldownUntil<=now&&(t.lastReminderPhase!=phase||t.nextReminderAt<=now);

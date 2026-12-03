@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,6 +29,10 @@ namespace Clothesline {
     public string id { get; set; } public string title { get; set; } public string note { get; set; }
     public string category { get; set; } public string color { get; set; } 
     public double dueAt { get; set; } public double createdAt { get; set; } public double? completedAt { get; set; }
+    public string deadlineMode { get; set; }
+    public bool allDay { get; set; }
+    public double? durationMinutes { get; set; }
+    public string priority { get; set; }
     public bool demo { get; set; }
     public string companionId {get;set;} public double? cancelledAt {get;set;} public double snoozedUntil {get;set;}
     public double lastReminderAt {get;set;} public string lastReminderPhase {get;set;} public double nextReminderAt {get;set;} public double cooldownUntil {get;set;}
@@ -40,6 +45,7 @@ namespace Clothesline {
   public class State {
     public int version { get; set; } public List<Todo> tasks { get; set; } public Settings settings { get; set; }
     public string currentTaskId {get;set;}
+    public string recentCategory {get;set;}
     public State() { version = 2; tasks = new List<Todo>(); settings = new Settings(); }
   }
   public static partial class Rules {
@@ -48,10 +54,20 @@ namespace Clothesline {
     public static DateTime Local(double ms) { return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime(); }
     public static readonly string[] Colors = { "sage", "lavender", "peach", "blue", "butter", "ivory" };
     public static readonly string[] Categories = { "工作", "生活", "灵感", "健康" };
+    static readonly Dictionary<string,string> PriorityColors = new Dictionary<string,string> {
+      {"urgent","peach"}, {"important","butter"}, {"normal","blue"}, {"low","sage"}
+    };
     public static void ValidateTask(Todo t) {
       if (t == null || String.IsNullOrWhiteSpace(t.title) || t.title.Length > 60 || t.note == null || t.note.Length > 500)
         throw new Exception("名称请填写 1–60 字，备注最多 500 字。");
       if (!Colors.Contains(t.color) || !Categories.Contains(t.category)) throw new Exception("请选择有效的纸色和分类。");
+      string color;
+      if ((t.priority != null && (!PriorityColors.TryGetValue(t.priority,out color) || color != t.color))
+        || (t.deadlineMode != null && t.deadlineMode != "duration" && t.deadlineMode != "time" && t.deadlineMode != "date")
+        || (t.allDay && t.deadlineMode != "duration")
+        || (t.durationMinutes.HasValue && (t.allDay || t.deadlineMode != "duration"
+          || t.durationMinutes < 1 || Double.IsInfinity(t.durationMinutes.Value) || t.durationMinutes != Math.Floor(t.durationMinutes.Value))))
+        throw new Exception("便签的时间模式或重要程度无效。");
       if (Double.IsNaN(t.dueAt) || Double.IsInfinity(t.dueAt) || t.dueAt < 0 || t.dueAt > 253402214400000d) throw new Exception("请选择有效的截止时间。");
     }
     public static void Validate(State s) {
@@ -65,9 +81,21 @@ namespace Clothesline {
           || (t.completedAt.HasValue && (Double.IsNaN(t.completedAt.Value) || Double.IsInfinity(t.completedAt.Value)))) throw new Exception("待办记录损坏。");
       }
       if(Double.IsNaN(s.settings.quietUntil)||Double.IsInfinity(s.settings.quietUntil)||s.settings.quietUntil<0)throw new Exception("安静期限损坏");
+      if (!Categories.Contains(s.recentCategory)) {
+        var latest=s.tasks.Where(t=>!t.demo).OrderByDescending(t=>t.createdAt).FirstOrDefault();
+        s.recentCategory=latest==null?null:latest.category;
+      }
       if (!(new[] { 1, 5, 15, 30, 60 }).Contains(s.settings.urgentMinutes)) throw new Exception("提醒时间不正确。");
     }
-    public static int Level(Todo t, Settings s, double now) { return t.dueAt <= now ? 3 : t.dueAt - now <= s.urgentMinutes * 60000 ? 2 : t.dueAt - now <= 3600000 ? 1 : 0; }
+    public static int Level(Todo t, Settings s, double now) { return t.dueAt <= now ? 3 : t.allDay ? 0 : t.dueAt - now <= s.urgentMinutes * 60000 ? 2 : t.dueAt - now <= 3600000 ? 1 : 0; }
+    public static string MemoTime(Todo task, double now) {
+      if (!task.allDay && (task.deadlineMode == null || task.deadlineMode == "duration")) return Countdown(task,now);
+      var deadline = Local(task.dueAt - (task.allDay ? 1 : 0));
+      var today = Local(now).Date;
+      var day = deadline.Date == today ? "今天" : deadline.Date == today.AddDays(1) ? "明天"
+        : deadline.ToString(deadline.Year == today.Year ? "M月d日" : "yyyy年M月d日");
+      return task.allDay ? day + "全天" : day + deadline.ToString(" HH:mm") + " 截止";
+    }
     public static string Countdown(Todo t, double now) {
       var span = TimeSpan.FromMilliseconds(Math.Abs(t.dueAt - now));
       return (t.dueAt <= now ? "已超时 " : "") + (span.TotalHours >= 24 ? ((int)span.TotalDays) + "天 " + span.Hours + "小时" : String.Format("{0:00}:{1:00}:{2:00}", (int)span.TotalHours, span.Minutes, span.Seconds));
@@ -82,21 +110,38 @@ namespace Clothesline {
       var task = s.tasks.FirstOrDefault(t => t.id == id);
       if (type == "add" || type == "update") {
         var input = serializer.Deserialize<Todo>(serializer.Serialize(command["input"])); ValidateTask(input);
+        bool restart = type == "add" || (command.ContainsKey("restartDeadline") && Convert.ToBoolean(command["restartDeadline"]));
+        if (restart && input.allDay)
+          input.dueAt = (Local(now).Date.AddDays(1).ToUniversalTime() - new DateTime(1970,1,1)).TotalMilliseconds;
+        if (restart && input.durationMinutes.HasValue) input.dueAt = now + input.durationMinutes.Value * 60000;
         if (type == "add") {
           if (String.IsNullOrWhiteSpace(id) || task != null) throw new Exception("待办编号无效。");
           if (input.dueAt <= now) throw new Exception("新待办的截止时间需要晚于现在。");
           input.id = id; input.title = input.title.Trim(); input.createdAt = now; input.completedAt = null; input.demo = false; s.tasks.Add(input);
         } else {
           if (task == null || task.completedAt.HasValue || task.cancelledAt.HasValue) throw new Exception("只能修改还挂着的待办。");
+          if (restart || task.dueAt != input.dueAt || task.allDay != input.allDay) {
+            if (input.dueAt <= now) throw new Exception("新的截止时间需要晚于现在。");
+            task.snoozedUntil = task.lastReminderAt = task.nextReminderAt = task.cooldownUntil = 0;
+            task.lastReminderPhase = null;
+            if (s.currentTaskId == id) s.currentTaskId = null;
+          }
           task.title = input.title.Trim(); task.note = input.note; task.category = input.category; task.color = input.color; task.dueAt = input.dueAt; task.companionId=input.companionId;
+          task.deadlineMode = input.deadlineMode; task.allDay = input.allDay; task.durationMinutes = input.durationMinutes; task.priority = input.priority;
         }
+        s.recentCategory = input.category;
       } else if (type == "complete" || type == "restore" || type == "cancel") {
         if (task == null) throw new Exception("找不到这张便签。");
         if(type=="restore"&&!task.completedAt.HasValue&&!task.cancelledAt.HasValue)return s;
         if(type=="complete"&&task.cancelledAt.HasValue)throw new Exception("请先恢复已取消任务");
         if(type=="complete")task.completedAt=task.completedAt??now;
-        if(type=="cancel")task.cancelledAt=task.cancelledAt??now;
-        if(type=="restore"){task.completedAt=null;task.cancelledAt=null;task.snoozedUntil=0;task.cooldownUntil=now+1000;if(command.ContainsKey("dueAt"))task.dueAt=Convert.ToDouble(command["dueAt"]);}
+        if(type=="cancel"){task.cancelledAt=task.cancelledAt??now;task.completedAt=null;}
+        if(type=="restore"){
+          task.completedAt=null;task.cancelledAt=null;task.snoozedUntil=0;task.cooldownUntil=now+1000;
+          if(command.ContainsKey("dueAt")){
+            task.dueAt=Convert.ToDouble(command["dueAt"]);task.deadlineMode="date";task.allDay=false;task.durationMinutes=null;
+          }
+        }
         if(s.currentTaskId==id)s.currentTaskId=null;
       } else if(type=="reminded" || type=="stop" || type=="snooze" || type=="start") {
         if(task==null || task.completedAt.HasValue || task.cancelledAt.HasValue)throw new Exception("这件事已收起");
@@ -120,8 +165,11 @@ namespace Clothesline {
   }
   public class TaskStore {
     public readonly string FilePath; private State state; private readonly object gate = new object();
+    private TaskCompletionSource<bool> changed = new TaskCompletionSource<bool>();
+    private readonly string draftPath;
     public TaskStore(string folder) {
       Directory.CreateDirectory(folder); FilePath = IOPath.Combine(folder, "tasks-v2.json");
+      draftPath = IOPath.Combine(folder, "note-drafts.json");
       var legacy=IOPath.Combine(folder,"tasks-v1.json");
       if(!File.Exists(FilePath)&&File.Exists(legacy)){var imported=new JavaScriptSerializer().Deserialize<State>(File.ReadAllText(legacy));Rules.Validate(imported);File.Copy(legacy,legacy+".migration-backup",true);AtomicFile.Write(FilePath,new JavaScriptSerializer().Serialize(imported));}
       state = File.Exists(FilePath) ? new JavaScriptSerializer().Deserialize<State>(File.ReadAllText(FilePath, Encoding.UTF8)) : new State();
@@ -131,6 +179,30 @@ namespace Clothesline {
     }
     public State Read() { lock (gate) return new JavaScriptSerializer().Deserialize<State>(new JavaScriptSerializer().Serialize(state)); }
     public string ReadJson() { lock (gate) return new JavaScriptSerializer().Serialize(state); }
+    public Task WhenChanged() { lock (gate) return changed.Task; }
+    public string NoteDraft(string key, string payload = null) {
+      lock (gate) {
+        var serializer = new JavaScriptSerializer();
+        var entries = File.Exists(draftPath)
+          ? serializer.Deserialize<Dictionary<string,object>>(File.ReadAllText(draftPath,Encoding.UTF8))
+          : new Dictionary<string,object>();
+        object draft;
+        if (payload == null) return serializer.Serialize(entries.TryGetValue(key,out draft) ? draft : null);
+        var request = serializer.Deserialize<Dictionary<string,object>>(payload);
+        key = request["key"] as string;
+        if (String.IsNullOrWhiteSpace(key) || key.Length > 1024 ||
+          (key != "new" && !key.StartsWith("edit:",StringComparison.Ordinal)))
+          throw new Exception("草稿编号无效。");
+        draft = request["draft"];
+        if (draft == null) entries.Remove(key);
+        else {
+          if (!entries.ContainsKey(key) && entries.Count >= 100) entries.Remove(entries.Keys.First());
+          entries[key] = draft;
+        }
+        AtomicFile.Write(draftPath,serializer.Serialize(entries));
+        return "{}";
+      }
+    }
     public State Command(string command) {
       lock (gate) {
         var next = Rules.Apply(state, command, Rules.Now());
@@ -138,7 +210,11 @@ namespace Clothesline {
         var bytes = new UTF8Encoding(false).GetBytes(new JavaScriptSerializer().Serialize(next));
         using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
         if (File.Exists(FilePath)) File.Replace(temp, FilePath, FilePath + ".bak", true); else File.Move(temp, FilePath);
-        state = next; return Read();
+        state = next;
+        var previous = changed;
+        changed = new TaskCompletionSource<bool>();
+        ThreadPool.QueueUserWorkItem(_ => previous.TrySetResult(true));
+        return Read();
       }
     }
   }
@@ -146,12 +222,13 @@ namespace Clothesline {
   public class LocalHost : IDisposable {
     private TcpListener listener; private volatile bool disposed; private readonly string root;
     private readonly Func<string> read; private readonly Func<string, string> write;
+    private readonly TaskStore store;
     public Func<string,string> companion;
     private readonly Action show;
     private readonly string token = Guid.NewGuid().ToString("N");
     public readonly string Origin;
-    public LocalHost(string folder, Func<string> readState, Func<string, string> writeState, Action showWidget) {
-      root = IOPath.GetFullPath(folder); read = readState; write = writeState; show = showWidget;
+    public LocalHost(string folder, TaskStore taskStore, Func<string, string> writeState, Action showWidget) {
+      root = IOPath.GetFullPath(folder); store = taskStore; read = store.ReadJson; write = writeState; show = showWidget;
       listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
       Origin = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
       listener.BeginAcceptTcpClient(Accept, null);
@@ -161,14 +238,28 @@ namespace Clothesline {
       try {
         var client = listener.EndAcceptTcpClient(result);
         listener.BeginAcceptTcpClient(Accept, null);
-        ThreadPool.QueueUserWorkItem(delegate { Handle(client); });
+        ThreadPool.QueueUserWorkItem(async delegate { await Handle(client); });
       } catch (ObjectDisposedException) {} catch (SocketException) {}
     }
     private void Reply(NetworkStream stream, int status, string type, byte[] body) {
       string head = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type + "\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n";
       byte[] headers = Encoding.ASCII.GetBytes(head); stream.Write(headers, 0, headers.Length); stream.Write(body, 0, body.Length);
     }
-    private void Handle(TcpClient client) {
+    private async Task Watch(NetworkStream stream) {
+      var head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+      var update = Encoding.ASCII.GetBytes("data: changed\n\n");
+      var ping = Encoding.ASCII.GetBytes(": keepalive\n\n");
+      var change = store.WhenChanged();
+      await stream.WriteAsync(head,0,head.Length);
+      await stream.WriteAsync(update,0,update.Length);
+      while (!disposed) {
+        bool updated = await Task.WhenAny(change,Task.Delay(12000)) == change;
+        if (updated) change = store.WhenChanged();
+        var data = updated ? update : ping;
+        await stream.WriteAsync(data,0,data.Length);
+      }
+    }
+    private async Task Handle(TcpClient client) {
       using (client) {
         client.ReceiveTimeout = 5000; client.SendTimeout = 5000;
         try { using (var stream = client.GetStream()) {
@@ -184,16 +275,29 @@ namespace Clothesline {
           foreach (string line in lines.Skip(1)) { int i = line.IndexOf(':'); if (i > 0) headers[line.Substring(0, i)] = line.Substring(i + 1).Trim(); }
           string host; if (!headers.TryGetValue("Host", out host) || host != new Uri(Origin).Authority) { Reply(stream, 403, "text/plain", Encoding.UTF8.GetBytes("Forbidden host")); return; }
           string path = Uri.UnescapeDataString(request[1].Split('?')[0]);
-          if (path == "/api/laundry" || path == "/api/widget" || path == "/api/companion") {
+          string sentToken, origin;
+          bool authenticated = headers.TryGetValue("X-Clothesline-Token", out sentToken) && sentToken == token
+            && (!headers.TryGetValue("Origin", out origin) || origin == Origin);
+          if (path == "/api/laundry/events" && request[0] == "GET") { await Watch(stream); return; }
+          if (path == "/api/laundry" || path == "/api/widget" || path == "/api/companion" || path == "/api/note-drafts") {
             if (request[0] == "GET" && path == "/api/laundry") { Reply(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(read())); return; }
+            if (request[0] == "GET" && path == "/api/note-drafts" && authenticated) {
+              string query = new Uri(Origin + request[1]).Query;
+              string key = query.StartsWith("?key=") ? Uri.UnescapeDataString(query.Substring(5)) : "";
+              Reply(stream,200,"application/json; charset=utf-8",Encoding.UTF8.GetBytes(store.NoteDraft(key))); return;
+            }
             int length; string rawLength;
             if (!headers.TryGetValue("Content-Length", out rawLength) || !Int32.TryParse(rawLength, out length) || length < 1 || length > (path=="/api/companion"?30000000:65536)) { Reply(stream, 400, "text/plain", new byte[0]); return; }
             byte[] body = new byte[length]; int at = 0;
             while (at < length) { int count = stream.Read(body, at, length - at); if (count == 0) return; at += count; }
-            string sentToken, origin;
-            if (request[0] != "POST" || !headers.TryGetValue("X-Clothesline-Token", out sentToken) || sentToken != token || (headers.TryGetValue("Origin", out origin) && origin != Origin)) { Reply(stream, 403, "text/plain", Encoding.UTF8.GetBytes("Forbidden request")); return; }
+            if (request[0] != "POST" || !authenticated) { Reply(stream, 403, "text/plain", Encoding.UTF8.GetBytes("Forbidden request")); return; }
             if (path == "/api/widget") { show(); Reply(stream, 200, "application/json", Encoding.UTF8.GetBytes("{}")); return; }
-            try { Reply(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes((path=="/api/companion"?companion:write)(Encoding.UTF8.GetString(body)))); }
+            try {
+              var payload = Encoding.UTF8.GetString(body);
+              string response = path == "/api/note-drafts" ? store.NoteDraft(null,payload)
+                : (path == "/api/companion" ? companion : write)(payload);
+              Reply(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(response));
+            }
             catch (Exception ex) { Reply(stream, 400, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new { error = ex.Message }))); }
             return;
           }
@@ -205,11 +309,12 @@ namespace Clothesline {
           if (request[0] != "GET") { Reply(stream, 405, "text/plain", new byte[0]); return; }
           string file = IOPath.GetFullPath(IOPath.Combine(root, path.TrimStart('/').Replace('/', IOPath.DirectorySeparatorChar)));
           if (path == "/") file = IOPath.Combine(root, "index.html");
+          if (path == "/note-editor" || path == "/note-editor/") file = IOPath.Combine(root, "note-editor.html");
           if (!file.StartsWith(root + IOPath.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(file)) { Reply(stream, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("请先运行构建命令生成桌面看板。")); return; }
           string ext = IOPath.GetExtension(file).ToLowerInvariant();
           string mime = ext == ".html" ? "text/html; charset=utf-8" : (ext == ".js" || ext == ".mjs") ? "application/javascript; charset=utf-8" : ext == ".css" ? "text/css; charset=utf-8" : ext == ".svg" ? "image/svg+xml" : ext == ".jpg" ? "image/jpeg" : ext == ".png" ? "image/png" : ext == ".woff2" ? "font/woff2" : ext == ".wav" ? "audio/wav" : ext == ".wasm" ? "application/wasm" : ext == ".json" ? "application/json" : "application/octet-stream";
           var data = File.ReadAllBytes(file);
-          if (path == "/" || path == "/index.html") data = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data).Replace("<head>", "<head><meta name=\"clothesline-native\" content=\"" + token + "\">"));
+          if (ext == ".html") data = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data).Replace("<head>", "<head><meta name=\"clothesline-native\" content=\"" + token + "\">"));
           Reply(stream, 200, mime, data);
         }} catch (IOException) {} catch (SocketException) {} catch (Exception ex) { Debug.WriteLine(ex); }
       }
@@ -229,25 +334,33 @@ namespace Clothesline {
       store = taskStore; state = store.Read();
       Title = "晾一晾便签 · 桌面挂件"; Width = Math.Min(1100, SystemParameters.WorkArea.Width - 50); Height = 330;
       Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2; Top = SystemParameters.WorkArea.Top;
-      WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent; Topmost = true; ShowInTaskbar = false;
+      WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent; Topmost = true; ShowInTaskbar = false; ShowActivated = false;
       RenderOptions.SetBitmapScalingMode(root,BitmapScalingMode.HighQuality);TextOptions.SetTextFormattingMode(root,TextFormattingMode.Ideal);
-      FontFamily = new FontFamily("Segoe UI, Microsoft YaHei"); Content = rigSurface; rigSurface.Children.Add(root); LoadAppearance();
-      PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs e) {
-        if(Keyboard.Modifiers==ModifierKeys.Control && Mouse.Captured==null){ Zoom(Math.Sign(e.Delta));e.Handled=true; }
+      FontFamily = new FontFamily("Segoe UI, Microsoft YaHei"); Content = rigSurface; rigSurface.ClipToBounds = true; rigSurface.Children.Add(root); LoadAppearance();
+      PreviewMouseWheel += ZoomRack;
+      PreviewMouseMove += MoveRackGrip;
+      PreviewMouseLeftButtonUp += EndRackGrip;
+      root.LostMouseCapture += delegate(object sender, MouseEventArgs e) {
+        if (e.OriginalSource != root || !rackDragging) return;
+        rackDragging = false;
+        if (rackMoved) SaveAppearance();
       };
       SourceInitialized += delegate { HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(HitTestHook); };
-      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; Hide(); } };
+      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; Dispatcher.BeginInvoke(new Action(StartAutoHide)); } };
       BuildTray();
-      host = new LocalHost(IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, "web"), store.ReadJson, command => Dispatcher.Invoke(delegate { Execute(command); return store.ReadJson(); }), () => Dispatcher.Invoke(ShowRack));
+      host = new LocalHost(IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, "web"), store, command => Dispatcher.Invoke(delegate { Execute(command); return store.ReadJson(); }), () => Dispatcher.Invoke(ShowRack));
       host.assetRoot=IOPath.Combine(IOPath.GetDirectoryName(store.FilePath),"assets");
       LoadCompanions();
       IsVisibleChanged+=delegate{if(!IsVisible){if(activePhase!="overdue")StopActiveCue();if(scene!=null)scene.CancelInteraction();foreach(var member in crew)member.CancelInteraction();}};
       host.companion = payload => Dispatcher.Invoke(()=>CompanionCommand(payload));
       Rebuild();chromeTimer.Tick+=delegate{UpdateChrome();};chromeTimer.Start(); timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; timer.Tick += delegate { Tick(); }; timer.Start();
-      if (!show) Loaded += delegate { Hide(); };
+      if (!show || prefs.edgeHidden) {
+        prefs.edgeHidden = true;
+        Loaded += delegate { edgeWasHot = CursorAtDockEdge(Forms.Cursor.Position); HideRackAtEdge(); };
+      }
     }
     private IntPtr HitTestHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
-      if((msg==0x7e || msg==0x02e0 || msg==0x1a) && IsLoaded && Left>-9000)Dispatcher.BeginInvoke(new Action(KeepHandleVisible));
+      if((msg==0x7e || msg==0x02e0 || msg==0x1a) && IsLoaded)Dispatcher.BeginInvoke(new Action(KeepHandleVisible));
       if(msg==0x1a&&IsLoaded)Dispatcher.BeginInvoke(new Action(SyncMotionPreference));
       if (msg == 0x84) {
         long pos = lParam.ToInt64(); var screen = new Point((short)(pos & 0xffff), (short)((pos >> 16) & 0xffff));
@@ -294,56 +407,82 @@ namespace Clothesline {
     }
     private void Place(UIElement element, double left, double top) { Canvas.SetLeft(element, left); Canvas.SetTop(element, top); root.Children.Add(element); }
     private Border rackToolbar;
-    readonly DispatcherTimer chromeTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+    private Border rackPager;
+    private Button rackPrevious, rackNext, hideButton;
+    readonly DispatcherTimer chromeTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(60)};
     bool controlsVisible;
     void UpdateChrome(){
-      if(!IsVisible || rackToolbar==null || status==null)return;
       var cursor=Forms.Cursor.Position;
-      var point=root.PointFromScreen(new Point(cursor.X,cursor.Y));
-      bool inside=(point.X>=0 && point.X<=logicalWidth && point.Y>=0 && point.Y<=330) || Mouse.Captured!=null;
+      bool inside=IsVisible && (new Rect(rackOrigin,rackExtent).Contains(CursorInDesktop(cursor)) || Mouse.Captured!=null);
+      SetChrome(inside);
+      WatchDockEdge(inside,cursor);
+    }
+    void SetChrome(bool inside) {
+      if(rackToolbar==null || status==null)return;
       if(inside==controlsVisible)return;controlsVisible=inside;
       foreach(var element in new UIElement[]{rackToolbar,status}){
         element.IsHitTestVisible=inside && element==rackToolbar;
-        element.BeginAnimation(OpacityProperty,new System.Windows.Media.Animation.DoubleAnimation(inside?1:0,TimeSpan.FromMilliseconds(state.settings.reducedMotion?0:160)));
+        element.BeginAnimation(OpacityProperty,new DoubleAnimation(inside?1:0,TimeSpan.FromMilliseconds(ReducedMotion?0:160)));
       }
+    }
+    void UpdateHideButton() {
+      if(hideButton==null)return;
+      hideButton.Content=prefs.edgeHidden?"固定":"隐藏";
+      hideButton.ToolTip=prefs.edgeHidden?"关闭离开 3 秒自动隐藏":"移到当前屏幕边缘唤出，离开 3 秒后隐藏";
+    }
+    void LayoutRack() {
+      if(rackToolbar==null || scene==null || status==null)return;
+      rackPrevious.Content=IsSide(rackEdge)?"↑":"‹";
+      rackNext.Content=IsSide(rackEdge)?"↓":"›";
+      rackToolbar.MaxWidth=logicalWidth;
+      bool side=IsSide(rackEdge);
+      double sceneTop=side?76:0;
+      double statusTop=logicalHeight-15;
+      double sceneHeight=side?RackScene.SideViewport(statusTop-sceneTop):statusTop+13;
+      scene.Configure(rackEdge,logicalWidth,sceneHeight);
+      rackPager.Visibility=scene.HasOverflow?Visibility.Visible:Visibility.Collapsed;
+      rackToolbar.Measure(new Size(logicalWidth,double.PositiveInfinity));
+      Canvas.SetTop(scene,sceneTop);
+      Canvas.SetLeft(rackToolbar,Math.Max(0,(logicalWidth-rackToolbar.DesiredSize.Width)/2));
+      status.Width=logicalWidth;Canvas.SetTop(status,statusTop);
     }
     private void Rebuild() {
       bool keepPursuit=pursuitRequested;
       string pursuitId=activePhase=="overdue"?activeCueId:null;
       StopActiveCue();if(scene!=null)scene.CancelInteraction();state = store.Read(); root.Children.Clear(); bindings.Clear();
       var active = state.tasks.Where(t => !t.completedAt.HasValue && !t.cancelledAt.HasValue).OrderBy(t => t.dueAt).ToList();
-      var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+      var tools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
       var grip = Text("晾一晾便签",13,"#202225");
       grip.FontWeight = FontWeights.SemiBold; grip.VerticalAlignment = VerticalAlignment.Center;
-      grip.Padding = new Thickness(12,4,10,4); grip.Cursor = Cursors.SizeAll; grip.ToolTip = "拖动桌面便签架";
+      grip.Padding = new Thickness(12,6,10,4); grip.Cursor = Cursors.SizeAll; grip.ToolTip = "拖到屏幕边缘停靠 · 在工具栏滚动缩放";
       WireRackGrip(grip);
       tools.Children.Add(grip);
-      if ((active.Count+(friends!=null&&friends.enabled?friends.displayedIds.Length:0)) * 176 > logicalWidth - 40) {
-        var paging = new StackPanel { Orientation = Orientation.Horizontal };
-        var previous = ToolbarButton("‹", () => scene.Slide(-1));
-        var next = ToolbarButton("›", () => scene.Slide(1));
-        previous.FontSize = next.FontSize = 18;
-        previous.ToolTip = "上一件"; next.ToolTip = "下一件";
-        System.Windows.Automation.AutomationProperties.SetName(previous,"上一件");
-        System.Windows.Automation.AutomationProperties.SetName(next,"下一件");
-        paging.Children.Add(previous); paging.Children.Add(next);
-        tools.Children.Add(new Border { Child = paging, Background = BrushOf("#F0EFEC"), CornerRadius = new CornerRadius(16) });
-      }
+      var paging = new StackPanel { Orientation = Orientation.Horizontal };
+      rackPrevious = ToolbarButton("‹", () => scene.Slide(-1));
+      rackNext = ToolbarButton("›", () => scene.Slide(1));
+      rackPrevious.FontSize = rackNext.FontSize = 18;
+      rackPrevious.ToolTip = "上一排"; rackNext.ToolTip = "下一排";
+      System.Windows.Automation.AutomationProperties.SetName(rackPrevious,"上一排");
+      System.Windows.Automation.AutomationProperties.SetName(rackNext,"下一排");
+      paging.Children.Add(rackPrevious); paging.Children.Add(rackNext);
+      rackPager=new Border { Child = paging, Background = BrushOf("#F0EFEC"), CornerRadius = new CornerRadius(16) };
+      tools.Children.Add(rackPager);
       tools.Children.Add(ToolbarButton("看板", OpenBoard));
       if(undoCompletionId!=null)tools.Children.Add(ToolbarButton("撤销完成",()=>SafeExecute(new JavaScriptSerializer().Serialize(new{type="restore",id=undoCompletionId}))));
       tools.Children.Add(ToolbarButton(Rules.Quiet(state,Rules.Now()) ? "恢复提醒" : "安静", ToggleQuiet));
       tools.Children.Add(ToolbarButton("外观",OpenAppearance));
-      tools.Children.Add(ToolbarButton("收起", () => Hide()));
-      tools.Children.Add(ToolbarButton("＋ 写便签", () => OpenForm(null), true));
+      hideButton=ToolbarButton("隐藏", () => { if(prefs.edgeHidden)ShowRack();else StartAutoHide(); });
+      UpdateHideButton();
+      tools.Children.Add(hideButton);
+      tools.Children.Add(ToolbarButton("＋ 写便签", OpenForm, true));
       var toolbar = new Border { Child = tools, Background = BrushOf("#FDFCF9"), Padding = new Thickness(4),
         BorderBrush = BrushOf("#DCDAD4"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(22) };
       toolbar.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, Opacity = .12, BlurRadius = 6, ShadowDepth = 2 };
       rackToolbar=toolbar;toolbar.Opacity=controlsVisible?1:0;toolbar.IsHitTestVisible=controlsVisible;
-      toolbar.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-      Place(toolbar,Math.Max(0,(logicalWidth-toolbar.DesiredSize.Width)/2),2);Panel.SetZIndex(toolbar,2000);
+      Place(toolbar,0,2);Panel.SetZIndex(toolbar,2000);
       double previousOffset=scene==null?0:scene.Offset;
       scene = new RackScene(logicalWidth, active.Count, 0, ReducedMotion, OpenDetail, id => SafeExecute(new JavaScriptSerializer().Serialize(new {type="complete",id=id})));
-      scene.Width = logicalWidth; scene.Height = 328; Place(scene,0,0);
+      Place(scene,0,0);
       scene.DeferLayout=true;
       MountCrew();
       foreach (var task in active) {
@@ -353,20 +492,38 @@ namespace Clothesline {
         var label=Text(PaperCategories[task.category],9,"#FFFDF1"); label.FontFamily=MarkerFace; label.FontWeight=FontWeights.Bold; label.TextAlignment=TextAlignment.Center;
         var capsule=new Border{Child=label,Width=46,Height=16,Background=BrushOf("#203D84"),CornerRadius=new CornerRadius(12)};
         Canvas.SetLeft(capsule,7); Canvas.SetTop(capsule,6);paper.Children.Add(capsule);
-        var reference=Text("# "+task.id.Substring(Math.Max(0,task.id.Length-6)).ToUpperInvariant(),9,"#374C74"); reference.FontFamily=new FontFamily("Consolas");place(reference,56,9,59);
-        var title=Text(task.title,18,"#191F2C"); title.FontFamily=new FontFamily("Arial Black, Microsoft YaHei UI, Microsoft YaHei"); title.FontWeight=FontWeights.Bold;title.TextAlignment=TextAlignment.Center;title.TextWrapping=TextWrapping.Wrap;title.MaxHeight=43;place(title,8,31,134);
-        var deadline=Text(Rules.Local(task.dueAt).ToString("MM/dd HH:mm"),10,"#24395C");deadline.FontFamily=new FontFamily("Consolas");place(deadline,9,80,134);
-        var note=Text(task.note,10,"#28385C");place(note,9,94,131);
-        var badge=Text("",19,"#202122");badge.FontFamily=MarkerFace;badge.FontWeight=FontWeights.Bold;badge.FontStyle=FontStyles.Italic;badge.TextAlignment=TextAlignment.Center;badge.TextDecorations=TextDecorations.Underline;badge.RenderTransform=new RotateTransform(-4);place(badge,11,121,126);
-        var countdown=Text("",10,"#28385C");countdown.FontFamily=new FontFamily("Consolas, Microsoft YaHei UI");place(countdown,9,159,132);
+        var title=Text(task.title,18,"#191F2C");
+        title.FontFamily=new FontFamily("Arial Black, Microsoft YaHei UI, Microsoft YaHei");
+        title.FontWeight=FontWeights.Bold; title.TextAlignment=TextAlignment.Center;
+        title.TextWrapping=TextWrapping.Wrap; title.TextTrimming=TextTrimming.CharacterEllipsis;
+        title.Height=44; title.LineHeight=22; title.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;
+        place(title,8,31,134);
+        if (!String.IsNullOrWhiteSpace(task.note)) {
+          var note=Text(task.note,11,"#28385C");
+          note.TextWrapping=TextWrapping.Wrap;
+          note.TextTrimming=TextTrimming.CharacterEllipsis;
+          note.LineHeight=14;
+          note.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;
+          note.Height=56;
+          place(note,9,80,131);
+        }
+        var badge=Text("",10,"#202122");
+        badge.FontFamily=MarkerFace; badge.FontStyle=FontStyles.Italic; badge.Opacity=.56;
+        badge.TextAlignment=TextAlignment.Right;
+        place(badge,9,142,130);
+        var countdown=Text("",10,"#28385C");
+        countdown.FontFamily=new FontFamily("Consolas, Microsoft YaHei UI");
+        countdown.TextTrimming=TextTrimming.CharacterEllipsis;
+        place(countdown,9,159,132);
         scene.Hang(task.id,paper);
         bindings.Add(new ClothBinding { task=task, time=countdown, badge=badge });
       }
       scene.DeferLayout=false;
+      status = Text("", 9, "#7A7C80"); status.Opacity=controlsVisible?1:0; status.TextAlignment = TextAlignment.Center; status.IsHitTestVisible = false; Place(status,0,0);
+      LayoutRack();
       scene.ScrollTo(previousOffset);
-      status = Text("", 9, "#7A7C80"); status.Opacity=controlsVisible?1:0; status.TextAlignment = TextAlignment.Center; status.Width = logicalWidth; status.IsHitTestVisible = false; Place(status, 0, 315);
       var pursuit=active.FirstOrDefault(t=>t.id==pursuitId);
-      if(pursuit!=null&&(keepPursuit||(friends.enabled))&&!Rules.Quiet(state,Rules.Now()))
+      if(pursuit!=null&&(keepPursuit||friends.enabled)&&Rules.Phase(pursuit,state,Rules.Now())=="overdue")
         ShowCue(pursuit,"overdue",Rules.Now(),keepPursuit);
       Tick();
     }
@@ -374,22 +531,22 @@ namespace Clothesline {
       double now = Rules.Now();
       SyncMotionPreference();
       foreach (var b in bindings) {
-        int level = Rules.Level(b.task, state.settings, now); b.time.Text = Rules.Countdown(b.task, now);
+        int level = Rules.Level(b.task, state.settings, now); b.time.Text = Rules.MemoTime(b.task, now);
         b.time.Foreground = BrushOf(level >= 2 ? "#923321" : "#293B64"); b.badge.Text = level == 3 ? "OVERDUE!" : level == 2 ? "DUE SOON" : "NEXT UP";
 
         b.level = level;
       }
       UpdateCrew(now);
       int completed = state.tasks.Count(t => t.completedAt.HasValue && Rules.Local(t.completedAt.Value).Date == Rules.Local(now).Date);
-      status.Text = (Rules.Quiet(state,Rules.Now()) ? "安静模式 · " : "") + bindings.Count + " 张待办  /  今日完成 " + completed + " 张  ·  单击查看 · 拖出投篓 · Ctrl＋滚轮缩放";
+      status.Text = (Rules.Quiet(state,Rules.Now()) ? "安静模式 · " : "") + bindings.Count + " 张待办  /  今日完成 " + completed + " 张  ·  单击查看 · 拖出投篓 · 工具栏滚轮缩放";
     }
 
     private void BuildTray() {
       tray = new Forms.NotifyIcon { Icon = Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location), Visible = true, Text = "晾一晾便签 v1.0 · 像素无限工作室出品" };
       var menu = new Forms.ContextMenuStrip();
       menu.Items.Add("显示便签架", null, delegate { Dispatcher.Invoke(ShowRack); });
-      menu.Items.Add("隐藏便签架", null, delegate { Dispatcher.Invoke(Hide); });
-      menu.Items.Add("新建便签", null, delegate { Dispatcher.Invoke(() => OpenForm(null)); });
+      menu.Items.Add("隐藏便签架", null, delegate { Dispatcher.Invoke(StartAutoHide); });
+      menu.Items.Add("新建便签", null, delegate { Dispatcher.Invoke(OpenForm); });
       menu.Items.Add("打开待办看板", null, delegate { OpenBoard(); });
       menu.Items.Add("今日安静",null,delegate{Dispatcher.Invoke(QuietToday);});
       menu.Items.Add("安静 / 恢复提醒", null, delegate { Dispatcher.Invoke(ToggleQuiet); });
@@ -399,7 +556,7 @@ namespace Clothesline {
       tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { Dispatcher.Invoke(ShowRack); };
       tray.BalloonTipClicked += delegate { Dispatcher.Invoke(ShowRack); };
     }
-    public void ShowRack() { Show(); Topmost = true; Activate(); }
+    public void ShowRack() { ShowDockedRack(true); }
     private void ToggleQuiet() { var s = store.Read().settings; s.quiet = !Rules.Quiet(store.Read(),Rules.Now());s.quietUntil=0; SafeExecute(new JavaScriptSerializer().Serialize(new { type = "settings", input = s })); }
     private void OpenBoard() { OpenUrl(host.Origin + "/"); }
     private static void OpenUrl(string url) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception e) { MessageBox.Show(e.Message, "无法打开看板"); } }
@@ -417,6 +574,7 @@ namespace Clothesline {
       }
       if(type=="restore"&&id==undoCompletionId)undoCompletionId=null;
       Rebuild();
+      if(type=="add" && previous==null)scene.AnimateNewMemo(id);
       if(replyMember!=null){
         string line=Speech(replyMember,"done",previous,Rules.Now());
         int index=crewIds.IndexOf(replyMember.id);
@@ -433,60 +591,72 @@ namespace Clothesline {
     private void SafeExecute(string command) { try { Execute(command); } catch (Exception e) { MessageBox.Show(e.Message, "这件小事还没保存"); } }
     private Window Dialog(string title, double width) { return new Window { WindowStyle=WindowStyle.None, AllowsTransparency=true, Title = "晾一晾便签 · " + title, Width = width, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height - 40, WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent, Foreground = Ink, Topmost = true, FontFamily = new FontFamily("Segoe UI, Microsoft YaHei"), Owner = this }; }
     private void OpenDetail(string id) {
-      var task = store.Read().tasks.FirstOrDefault(t => t.id == id && !t.completedAt.HasValue && !t.cancelledAt.HasValue); if (task == null) return;
-      var window = Dialog("便签详情", 365); var content = new StackPanel { Margin = new Thickness(28, 24, 28, 25) };
-      var title = Text(task.title, 20, "#222730"); title.TextWrapping = TextWrapping.Wrap; content.Children.Add(title);
-      var paper = new Border {Width=130,Height=162,Margin=new Thickness(0,10,0,12),Background=new ImageBrush(LoadBitmap(IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory,"web","memo-pads",task.color+".png"),240)){Stretch=Stretch.Fill}};
-      var printed=new StackPanel {Margin=new Thickness(9)};printed.Children.Add(Text(PaperCategories[task.category],10,"#234480"));
-      var headline=Text(task.title,14,"#20242C"); headline.TextWrapping=TextWrapping.Wrap;headline.MaxHeight=64;headline.FontWeight=FontWeights.Bold;headline.Margin=new Thickness(0,18,0,0);printed.Children.Add(headline);paper.Child=printed;content.Children.Add(paper);
-      var time = Text(Rules.Countdown(task, Rules.Now()), 20, "#284F9A"); time.TextAlignment = TextAlignment.Center; content.Children.Add(time);
-      var deadline = Text("截止 " + Rules.Local(task.dueAt).ToString("M月d日 HH:mm"), 11, "#656668"); deadline.Margin = new Thickness(0, 8, 0, 15); deadline.TextAlignment = TextAlignment.Center; content.Children.Add(deadline);
-      var note = Text(String.IsNullOrWhiteSpace(task.note) ? "做完这件事，给自己腾出一点空间。" : task.note, 12, "#595C60"); note.TextWrapping = TextWrapping.Wrap; note.Margin = new Thickness(0, 0, 0, 20); content.Children.Add(note);
-      content.Children.Add(ToolbarButton("✓ 完成便签", delegate {
-        try { Execute(new JavaScriptSerializer().Serialize(new { type = "complete", id = task.id })); window.Close(); }
-        catch (Exception e) { MessageBox.Show(e.Message, "保存失败"); }
-      },true));
-      content.Children.Add(Btn("开始处理 · 10 分钟免催",()=>{Execute(new JavaScriptSerializer().Serialize(new{type="start",id=task.id}));time.Text="正在处理 · 10 分钟免催";}));
-      content.Children.Add(Btn("稍后 10 分钟",()=>{Execute(new JavaScriptSerializer().Serialize(new{type="snooze",id=task.id}));window.Close();}));
-      content.Children.Add(Btn("取消任务",()=>{Execute(new JavaScriptSerializer().Serialize(new{type="cancel",id=task.id}));window.Close();}));
-      var edit = Btn("修改安排", delegate { window.Close(); OpenForm(task); }); edit.Margin = new Thickness(3, 10, 3, 0); content.Children.Add(edit);
-      
-      var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; clock.Tick += delegate { time.Text = Rules.Countdown(task, Rules.Now()); }; clock.Start();
-      window.Closed += delegate { clock.Stop(); }; ShowSheet(window,content);
+      var task = state.tasks.FirstOrDefault(t => t.id == id && !t.completedAt.HasValue && !t.cancelledAt.HasValue);
+      if (task != null) OpenNoteWindow("/note-editor?detail=" + Uri.EscapeDataString(id), true);
     }
-    private void OpenForm(Todo task) {
-      var window = Dialog(task == null ? "新建便签" : "编辑便签", 430);
-      var panel = new StackPanel { Margin = new Thickness(27, 23, 27, 25) };
-
-      Action<string> label = value => { var l = Text(value, 11, "#50545A"); l.Margin = new Thickness(0, 13, 0, 7); panel.Children.Add(l); };
-      label("便签标题"); var name = new TextBox { Text = task == null ? "" : task.title, MaxLength = 60, Padding = new Thickness(9), FontSize = 13 }; panel.Children.Add(name);
-      label("截止时间");
-      var deadlineRow=new StackPanel {Orientation=Orientation.Horizontal};
-      var date=new DatePicker{Width=146,SelectedDateFormat=DatePickerFormat.Short,FirstDayOfWeek=DayOfWeek.Monday};
-      var hour=new ComboBox{Width=62,ItemsSource=Enumerable.Range(0,24).Select(n=>n.ToString("00")).ToArray()};
-      var minute=new ComboBox{Width=62,ItemsSource=Enumerable.Range(0,60).Select(n=>n.ToString("00")).ToArray()};
-      System.Windows.Automation.AutomationProperties.SetName(hour,"小时");
-      System.Windows.Automation.AutomationProperties.SetName(minute,"分钟");
-      deadlineRow.Children.Add(date);deadlineRow.Children.Add(hour);deadlineRow.Children.Add(Text(" ： ",16,"#454957"));deadlineRow.Children.Add(minute);panel.Children.Add(deadlineRow);
-      Action<DateTime> choose=d=>{date.SelectedDate=d.Date;hour.SelectedIndex=d.Hour;minute.SelectedIndex=d.Minute;};
-      choose(task==null?DateTime.Now.AddHours(1):Rules.Local(task.dueAt));
-      var quick=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,8,0,0)};
-      foreach(int minutes in new[]{30,60,1440}){int delta=minutes;quick.Children.Add(Btn(delta==1440?"明天此时":delta+" 分钟",()=>choose(DateTime.Now.AddMinutes(delta))));}panel.Children.Add(quick);
-      label("分类"); var category = new ComboBox { ItemsSource = Rules.Categories.Select(c=>PaperCategories[c]).ToArray(), SelectedIndex = task == null ? 0 : Array.IndexOf(Rules.Categories,task.category), Padding = new Thickness(7), FontSize = 12 }; panel.Children.Add(category);
-      label("便签纸色"); var color = new ComboBox { ItemsSource = new[] { "鼠尾草绿", "薰衣草紫", "杏桃粉", "天空蓝", "奶油黄", "象牙白" }, SelectedIndex = task == null ? 0 : Array.IndexOf(Rules.Colors, task.color), Padding = new Thickness(7), FontSize = 12 }; panel.Children.Add(color);
-      label("提醒搭子");var memberChoices=new[]{"默认搭子（跟随当前陪伴）"}.Concat(friends.members.Select(m=>m.name)).ToArray();var companion=new ComboBox{ItemsSource=memberChoices,SelectedIndex=task==null||String.IsNullOrEmpty(task.companionId)?0:Array.FindIndex(friends.members,m=>m.id==task.companionId)+1,Padding=new Thickness(7)};panel.Children.Add(companion);
-      label("给自己留句话（选填）"); var note = new TextBox { Text = task == null ? "" : task.note, MaxLength = 500, Height = 65, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, Padding = new Thickness(9), FontSize = 12 }; panel.Children.Add(note);
-      var error = Text("", 11, "#B77D59"); error.TextWrapping = TextWrapping.Wrap; error.Margin = new Thickness(0, 12, 0, 10); panel.Children.Add(error);
-      panel.Children.Add(ToolbarButton(task == null ? "挂上便签" : "保存安排", delegate {
+    private void OpenForm() { OpenNoteWindow("/note-editor"); }
+    private const string NoteWindowTitle = "便签编辑 · 晾一晾";
+    private void OpenNoteWindow(string path, bool detail = false) {
+      string url = host.Origin + path;
+      string windowId = Guid.NewGuid().ToString("N").Substring(0, 12);
+      string appUrl = url + (path.Contains("?") ? "&" : "?") + "desktopWindow=" + windowId;
+      var folders = new[] {
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+      };
+      var browsers = new[] {
+        @"Microsoft\Edge\Application\msedge.exe",
+        @"Google\Chrome\Application\chrome.exe"
+      };
+      var screen = rackScreen ?? Forms.Screen.FromPoint(Forms.Cursor.Position);
+      Rect area = ScreenArea(screen);
+      int width = (int)Math.Min(detail ? 432 : 552, area.Width);
+      int height = (int)Math.Min(detail ? 620 : 724, area.Height);
+      int left = (int)(area.Left + (area.Width - width) / 2);
+      int top = (int)(area.Top + (area.Height - height) / 2);
+      string flags = " --window-size=" + width + "," + height + " --window-position=" + left + "," + top;
+      foreach (var browser in browsers) foreach (var folder in folders.Where(f => !String.IsNullOrEmpty(f))) {
+        string exe = IOPath.Combine(folder,browser);
+        if (!File.Exists(exe)) continue;
         try {
-          if(!date.SelectedDate.HasValue)throw new Exception("请选择截止日期。");
-          var deadline=date.SelectedDate.Value.Date.AddHours(hour.SelectedIndex).AddMinutes(minute.SelectedIndex);
-          var input = new Todo { companionId=companion.SelectedIndex>0?friends.members[companion.SelectedIndex-1].id:null,title = name.Text.Trim(), note = note.Text, category = Rules.Categories[category.SelectedIndex], color = Rules.Colors[color.SelectedIndex], dueAt = (deadline.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalMilliseconds };
-          Execute(new JavaScriptSerializer().Serialize(new { type = task == null ? "add" : "update", id = task == null ? Guid.NewGuid().ToString() : task.id, input = input })); window.Close();
-        } catch (Exception ex) { error.Text = ex.Message; }
-      },true));
-      window.Loaded += delegate { name.Focus(); }; ShowSheet(window,panel);
+          using (Process.Start(new ProcessStartInfo(exe,"--app=" + appUrl + flags) { UseShellExecute = false })) {}
+          FitNoteWindow(windowId, new Rect(left, top, width, height));
+          return;
+        } catch (System.ComponentModel.Win32Exception e) { Debug.WriteLine(e); }
+      }
+      OpenUrl(url);
     }
+    // An existing Chromium process can reuse window placement and ignore its launch flags.
+    private void FitNoteWindow(string windowId, Rect bounds) {
+      var watch = Stopwatch.StartNew();
+      var findWindow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+      string caption = NoteWindowTitle + " [" + windowId + "]";
+      var pixels = DesktopPixels;
+      var position = pixels.Transform(bounds.TopLeft);
+      var size = pixels.Transform(new Vector(bounds.Width, bounds.Height));
+      findWindow.Tick += delegate {
+        if (watch.Elapsed > TimeSpan.FromSeconds(10) || exiting) { findWindow.Stop(); return; }
+        EnumWindows(delegate(IntPtr handle, IntPtr unused) {
+          var title = new StringBuilder(256);
+          GetWindowText(handle, title, title.Capacity);
+          if (!title.ToString().StartsWith(caption, StringComparison.Ordinal)) return true;
+          if (IsZoomed(handle)) ShowWindow(handle, 9);
+          if (!SetWindowPos(handle, IntPtr.Zero, (int)position.X, (int)position.Y, (int)size.X, (int)size.Y, 0x14)) return true;
+          SetWindowText(handle, NoteWindowTitle);
+          findWindow.Stop();
+          return false;
+        }, IntPtr.Zero);
+      };
+      findWindow.Start();
+    }
+    private delegate bool EnumWindowCallback(IntPtr handle, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr handle, StringBuilder title, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetWindowText(IntPtr handle, string title);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr handle, int command);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int width, int height, uint flags);
     public void Exit() { if (exiting) return; exiting = true; StopActiveCue();chromeTimer.Stop(); timer.Stop(); tray.Visible = false; tray.Dispose(); host.Dispose(); Close(); Application.Current.Shutdown(); }
     public string BaseUrl { get { return host.Origin; } }
   }
