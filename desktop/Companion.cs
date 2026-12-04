@@ -6,6 +6,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -24,15 +25,22 @@ namespace Clothesline {
     static readonly Brush Dots=new DrawingBrush(new GeometryDrawing(Ink,null,new EllipseGeometry(new Point(1,1),.9,.9))){
       TileMode=TileMode.Tile,ViewportUnits=BrushMappingMode.Absolute,Viewport=new Rect(0,0,4,4),
       ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(0,0,4,4)};
-    public SpeechBubble(string line){
+    double? tailTarget;
+    public SpeechBubble(string line,bool large=false){
       IsHitTestVisible=false;HorizontalAlignment=HorizontalAlignment.Center;
-      Padding=new Thickness(14,8,15,19);
-      Child=new TextBlock{Text=line,FontSize=13,MaxWidth=215,TextWrapping=TextWrapping.Wrap,Foreground=Ink};
+      Padding=large?new Thickness(18,11,20,21):new Thickness(14,8,15,19);
+      MinWidth=large?82:0;
+      Child=new TextBlock{Text=line,FontSize=large?17:13,MaxWidth=large?265:215,TextWrapping=TextWrapping.Wrap,Foreground=Ink};
+    }
+    internal void AimTail(double x){
+      if(tailTarget.HasValue&&Math.Abs(tailTarget.Value-x)<.5)return;
+      tailTarget=x;InvalidateVisual();
     }
     protected override void OnRender(DrawingContext dc){
       double w=ActualWidth-5,h=ActualHeight-13;
       if(w<16||h<12)return;
       double r=Math.Min(18,h*.45),tail=Math.Min(w*.4,36);
+      if(tailTarget.HasValue)tail=Math.Max(r+5,Math.Min(w-r-13,tailTarget.Value+4));
       var g=new StreamGeometry();
       using(var c=g.Open()){
         c.BeginFigure(new Point(r,1.5),true,true);
@@ -96,20 +104,28 @@ namespace Clothesline {
     TextBlock chaseSpeech;
     string chaseLine;
     double restoreChaseSpeechAt;
-    bool showingPursuit, pursuitRequested;
     RackScene transientRig;
     readonly DispatcherTimer chaseTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(16)};
     double chaseX,chaseY;
     bool ReducedMotion{get{return state.settings.reducedMotion||(Rules.TestReducedMotion??!SystemParameters.ClientAreaAnimation);}}
+    void CloseChase(){
+      chaseTimer.Stop();chaseSpeech=null;restoreChaseSpeechAt=0;
+      if(chaseWindow!=null){
+        chaseWindow.Close();chaseWindow=null;
+        int index=crewIds.IndexOf(activeMemberId);
+        if(index>=0)crew[index].SetPresence(true);
+      }
+    }
     void StopActiveCue(){
-      chaseTimer.Stop();chaseSpeech=null;restoreChaseSpeechAt=0;showingPursuit=pursuitRequested=false;if(chaseWindow!=null){chaseWindow.Close();chaseWindow=null;}
+      CloseChase();StopDialogue();CloseCompanionPopup();
+      if(scene!=null)scene.FocusMemo(null);
       foreach(var c in crew){c.CancelInteraction();c.SetAlarm(0,"text",0);c.ClearSpeech();c.SetPresence(true);}
       if(transientRig!=null){var index=crew.IndexOf(transientRig);if(index>=0){crew.RemoveAt(index);crewIds.RemoveAt(index);}if(scene!=null)scene.RemoveMember(transientRig);transientRig=null;}
       activeCueId=activePhase=activeMemberId=null;cueUntil=0;
     }
     void SyncMotionPreference(){
       bool reduced=ReducedMotion;if(scene!=null)scene.SetReducedMotion(reduced);foreach(var c in crew)c.SetReducedMotion(reduced);
-
+      if(reduced){CloseChase();if(popupArt!=null)popupArt.RenderTransform=Transform.Identity;}
     }
     void QuietToday(){var setting=store.Read().settings;setting.quiet=false;setting.quietUntil=(Rules.Local(Rules.Now()).Date.AddDays(1).ToUniversalTime()-new DateTime(1970,1,1)).TotalMilliseconds;SafeExecute(new JavaScriptSerializer().Serialize(new{type="settings",input=setting}));}
     void MountCrew(){
@@ -179,45 +195,39 @@ namespace Clothesline {
       if(friends==null)return;
       if(restoreChaseSpeechAt>0&&now>=restoreChaseSpeechAt&&chaseSpeech!=null){chaseSpeech.Text=chaseLine;restoreChaseSpeechAt=0;}
       if(activeCueId==null&&transientRig!=null&&now>=replyUntil)StopActiveCue();
-      bool enabled=friends.enabled&&!Rules.Quiet(state,now);
       if(activeCueId!=null){
         var current=state.tasks.FirstOrDefault(t=>t.id==activeCueId);
-        if((!pursuitRequested&&!enabled)||current==null||Rules.Phase(current,state,now)!=activePhase)StopActiveCue();
-        else if(activePhase=="overdue"){
-          bool pursue=pursuitRequested&&!ReducedMotion;
-          if(showingPursuit!=pursue||activeMemberId!=friends.currentId){
-            bool requested=pursuitRequested;
-            StopActiveCue();
-            ShowCue(current,"overdue",now,requested);
-          }
+        if(current==null||Rules.Phase(current,state,now)!=activePhase||now>=cueUntil)StopActiveCue();
+        else {
+          if(popupCountdown!=null)popupCountdown.Text=Rules.Countdown(current,now);
           return;
-        }else if(!IsVisible||Rules.Phase(current,state,now)!=activePhase||now>=cueUntil)StopActiveCue();
-        else return;
+        }
       }
-      if(!IsVisible||!friends.enabled||Rules.Quiet(state,now))return;
+      if(Rules.Quiet(state,now)){StopDialogue();CloseCompanionPopup();return;}
       var task=Rules.NextReminder(state,now);
-      if(task==null){if(now>=replyUntil)IdleChat(now);return;}
+      if(task==null){if(IsVisible&&friends.enabled&&now>=replyUntil)IdleChat(now);return;}
       var phase=Rules.Phase(task,state,now);
-      if(CueMember(task,phase)==null)return;
       try{state=store.Command(new JavaScriptSerializer().Serialize(new{type="reminded",id=task.id,phase=phase,interval=friends.interval}));}catch(Exception e){System.Diagnostics.Debug.WriteLine(e);return;}
       ShowCue(task,phase,now);
     }
-    Friend CueMember(Todo task,string phase){
-      var id=friends.currentId;
-      return friends.members.FirstOrDefault(f=>f.id==id)??friends.members.FirstOrDefault(f=>f.id==friends.currentId);
+    Friend CueMember(){
+      return friends.members.FirstOrDefault(f=>f.id==friends.currentId)??friends.members.FirstOrDefault();
     }
-    void ShowCue(Todo task,string phase,double now,bool? keepPursuit=null){
-      var m=CueMember(task,phase);if(m==null)return;
-      activeCueId=task.id;activePhase=phase;activeMemberId=m.id;cueUntil=now+1000*friends.nearSeconds;
+    void ShowCue(Todo task,string phase,double now,double? end=null){
+      var m=CueMember()??new Friend{id="starter-cat",name="小猫",mode="photo",original=Friend.CatPhoto,result=Friend.CatPhoto};
+      bool overdue=phase=="overdue";
+      activeCueId=task.id;activePhase=phase;activeMemberId=m.id;
+      cueUntil=end??now+1000*(overdue?friends.chaseSeconds:friends.nearSeconds);
       scene.FocusMemo(task.id);
       string text=Speech(m,phase,task,now);
       var index=crewIds.IndexOf(m.id);
-      if(index<0){transientRig=MountMember(m,true);index=crew.Count-1;}
-      if(phase=="near"&&!ReducedMotion)for(int i=0;i<crew.Count;i++)if(friends.allMembers||i==index)crew[i].SetAlarm(2,friends.motion,i);
-      pursuitRequested=phase=="overdue"&&(keepPursuit??friends.chaseEnabled);
-      showingPursuit=pursuitRequested&&!ReducedMotion;
-      if(showingPursuit){crew[index].SetPresence(false);StartChase(m,text);}
-      else {scene.Reveal(crew[index],170);crew[index].SayReminder(text);}
+      if(IsVisible&&!overdue&&!ReducedMotion)
+        for(int i=0;i<crew.Count;i++)if(friends.allMembers||i==index)crew[i].SetAlarm(2,friends.motion,i);
+      ShowReminderCard(m,task,text,overdue,now);
+      if(IsVisible&&overdue&&friends.chaseEnabled&&!ReducedMotion){
+        if(index>=0)crew[index].SetPresence(false);
+        StartChase(m,text);
+      }
     }
     string Speech(Friend m,string phase,Todo task,double now){
       if(builtInLines==null)builtInLines=new JavaScriptSerializer().Deserialize<Dialogue>(File.ReadAllText(BrandFile("dialogue.json")));
@@ -225,8 +235,8 @@ namespace Clothesline {
       if(lines==null||lines.Length==0)lines=builtInLines.Lines(phase);
       var text=lines[wordsRandom.Next(lines.Length)];
       string remaining=task==null?"现在":(now>=task.dueAt?"已超时 ":"还有 ")+Math.Max(1,Math.Ceiling(Math.Abs(now-task.dueAt)/60000))+" 分钟";
-      return System.Text.RegularExpressions.Regex.Replace(text,@"\{(姓名|任务名|剩余时间)\}",match=>
-        match.Groups[1].Value=="姓名"?m.name:match.Groups[1].Value=="任务名"?(task==null?"眼前这件事":task.title):remaining);
+      return System.Text.RegularExpressions.Regex.Replace(text,@"\{(姓名|任务名|剩余时间)\}|【当前任务】",match=>
+        match.Groups[1].Value=="姓名"?m.name:match.Groups[1].Value=="剩余时间"?remaining:task==null?"眼前这件事":task.title);
     }
     string Chat(Friend m){
       var task=state.tasks.Where(t=>!t.completedAt.HasValue&&!t.cancelledAt.HasValue&&friends.currentId==m.id).OrderBy(t=>t.dueAt).FirstOrDefault();
@@ -235,10 +245,112 @@ namespace Clothesline {
     void IdleChat(double now){
       if(!friends.autoChat){nextIdleChat=0;return;}
       // First enabled tick speaks immediately, subsequent ticks use the chosen interval.
-      if(now<nextIdleChat)return;
+      if(now<nextIdleChat||duetTimer.IsEnabled)return;
       nextIdleChat=now+1000*friends.chatSeconds;
+      if(friends.dialogueGroups.Length>0&&wordsRandom.Next(2)==0){
+        var groups=friends.dialogueGroups.Where(group=>DialogueRigs(group).All(rig=>rig!=null&&rig.CanSpeakOnRack)).ToArray();
+        if(groups.Length>0){ShowDialogueGroup(groups[wordsRandom.Next(groups.Length)]);return;}
+      }
       int index=crewIds.IndexOf(friends.currentId);
       if(index>=0)crew[index].Say(Chat(friends.members.First(m=>m.id==friends.currentId)));
+    }
+    Window companionPopup;
+    FrameworkElement popupArt;
+    TextBlock popupCountdown;
+    readonly DispatcherTimer duetTimer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(4) };
+    EventHandler duetTick;
+    void StopDialogue(){
+      duetTimer.Stop();
+      if(duetTick!=null){duetTimer.Tick-=duetTick;duetTick=null;}
+      if(scene!=null)scene.ClearDialogueSpeech();
+    }
+    void CloseCompanionPopup(){
+      popupArt=null;
+      popupCountdown=null;
+      if(companionPopup!=null){companionPopup.Close();companionPopup=null;}
+    }
+    TextBlock PopupText(string value,double size,string color){
+      var text=Text(value,size,color);
+      text.TextWrapping=TextWrapping.Wrap;
+      return text;
+    }
+    void OpenCompanionPopup(FrameworkElement content,string title){
+      var screen=rackScreen??System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+      var work=ScreenArea(screen);
+      double width=Math.Min(340,work.Width-16);
+      var frame=new Border{Width=width,Padding=new Thickness(14),Background=BrushOf("#FFFDF8"),
+        CornerRadius=new CornerRadius(16),BorderBrush=BrushOf("#DAD4C8"),BorderThickness=new Thickness(1),Child=content};
+      frame.Measure(new Size(width,work.Height-16));
+      companionPopup=new Window{Title=title,Width=width,MaxHeight=work.Height-16,SizeToContent=SizeToContent.Height,
+        Content=frame,WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,
+        ResizeMode=ResizeMode.NoResize,Topmost=true,ShowActivated=false,ShowInTaskbar=false,Focusable=false,
+        FontFamily=FontFamily,Left=work.Right-width-8,Top=Math.Max(work.Top+8,work.Bottom-frame.DesiredSize.Height-12)};
+      companionPopup.SizeChanged+=delegate(object sender,SizeChangedEventArgs e){
+        ((Window)sender).Top=Math.Max(work.Top+8,work.Bottom-e.NewSize.Height-12);
+      };
+      companionPopup.Show();
+    }
+    void ShowReminderCard(Friend member,Todo task,string line,bool overdue,double now){
+      StopDialogue();CloseCompanionPopup();
+      var panel=new StackPanel();
+      var heading=PopupText(overdue?"便签已超时":"便签即将到期",13,overdue?"#943622":"#74521C");
+      heading.FontWeight=FontWeights.SemiBold;
+      panel.Children.Add(heading);
+      var row=new DockPanel{Margin=new Thickness(0,9,0,8)};
+      popupArt=FriendArt(member,78);
+      popupArt.Margin=new Thickness(0,0,12,0);
+      DockPanel.SetDock(popupArt,Dock.Left);row.Children.Add(popupArt);
+      var message=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+      var name=PopupText(task.title,17,"#242329");name.FontWeight=FontWeights.Bold;
+      message.Children.Add(name);
+      popupCountdown=PopupText(Rules.Countdown(task,now),12,"#74521C");
+      message.Children.Add(popupCountdown);
+      row.Children.Add(message);panel.Children.Add(row);
+      var speech=PopupText(line,13,"#51483C");speech.Margin=new Thickness(0,0,0,6);panel.Children.Add(speech);
+      var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+      actions.Children.Add(Btn("查看便签",()=>OpenDetail(task.id)));
+      actions.Children.Add(Btn("安静",ToggleQuiet));
+      panel.Children.Add(actions);
+      OpenCompanionPopup(panel,"晾一晾 · 便签提醒");
+      if(!ReducedMotion&&(overdue||friends.motion!="text")){
+        popupArt.RenderTransformOrigin=new Point(.5,.55);
+        if(overdue||friends.motion=="mirror"){
+          var scale=new ScaleTransform(1,1);popupArt.RenderTransform=scale;
+          var mirror=new DoubleAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(420),RepeatBehavior=RepeatBehavior.Forever};
+          mirror.KeyFrames.Add(new DiscreteDoubleKeyFrame(-1,KeyTime.FromPercent(.5)));
+          mirror.KeyFrames.Add(new DiscreteDoubleKeyFrame(1,KeyTime.FromPercent(1)));
+          scale.BeginAnimation(ScaleTransform.ScaleXProperty,mirror);
+        }else{
+          var tilt=new RotateTransform();popupArt.RenderTransform=tilt;
+          tilt.BeginAnimation(RotateTransform.AngleProperty,new DoubleAnimation(-12,12,TimeSpan.FromMilliseconds(friends.motion=="lash"?140:290)){
+            AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,EasingFunction=new SineEase()});
+        }
+      }
+    }
+    RackScene[] DialogueRigs(DialogueGroup group){
+      return group.memberIds.Select(id=>{
+        int index=crewIds.IndexOf(id);
+        return index<0?null:crew[index];
+      }).ToArray();
+    }
+    void ShowDialogueGroup(DialogueGroup group){
+      var speakers=DialogueRigs(group);
+      if(speakers.Any(rig=>rig==null||!rig.CanSpeakOnRack))return;
+      StopDialogue();
+      foreach(var speaker in speakers)speaker.ClearSpeech();
+      int index=0;
+      Action render=()=>{
+        var turn=group.lines[index];
+        scene.ShowDialogueSpeech(speakers[turn.speaker],turn.text);
+        duetTimer.Interval=TimeSpan.FromMilliseconds(Math.Max(3200,turn.text.Length*115));
+      };
+      render();
+      duetTick=delegate{
+        if(++index>=group.lines.Length||!IsVisible||Rules.Quiet(state,Rules.Now())||
+          speakers.Any(rig=>!rig.CanSpeakOnRack))StopDialogue();
+        else render();
+      };
+      duetTimer.Tick+=duetTick;duetTimer.Start();
     }
     void StartChase(Friend member,string text){
       var art=FriendArt(member,210);
@@ -277,6 +389,40 @@ namespace Clothesline {
   public sealed partial class RackScene {
     bool memberSlot,present=true;
     RackScene parentRack;
+    RackScene dialogueSpeaker;
+    SpeechBubble dialogueBubble;
+    internal bool CanSpeakOnRack { get { Point anchor;return TryDialogueAnchor(out anchor); } }
+    bool TryDialogueAnchor(out Point anchor){
+      anchor=new Point();
+      if(parentRack==null||body==null||!IsVisible||!present||pulling||detached)return false;
+      anchor=new Point(GetLeft(this)+GetLeft(body)+buddySize/2,GetTop(this)+RailTop+5+GetTop(body));
+      return anchor.X>=8&&anchor.X<=parentRack.Width-8&&anchor.Y>=8&&anchor.Y<=parentRack.Height-8;
+    }
+    internal void ShowDialogueSpeech(RackScene speaker,string text){
+      ClearDialogueSpeech();
+      dialogueSpeaker=speaker;
+      dialogueBubble=new SpeechBubble(text,true);
+      SetZIndex(dialogueBubble,12);Children.Add(dialogueBubble);
+      PositionDialogueSpeech();
+      if(!still)dialogueBubble.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(150)));
+    }
+    internal void ClearDialogueSpeech(){
+      if(dialogueBubble!=null)Children.Remove(dialogueBubble);
+      dialogueBubble=null;dialogueSpeaker=null;
+    }
+    void PositionDialogueSpeech(){
+      if(dialogueBubble==null)return;
+      Point anchor;
+      bool visible=dialogueSpeaker.TryDialogueAnchor(out anchor);
+      dialogueBubble.Visibility=visible?Visibility.Visible:Visibility.Hidden;
+      if(!visible)return;
+      dialogueBubble.Measure(new Size(Width-12,double.PositiveInfinity));
+      var size=dialogueBubble.DesiredSize;
+      double left=Math.Max(6,Math.Min(Width-size.Width-6,anchor.X-size.Width/2));
+      double top=Math.Max(5,Math.Min(Height-size.Height-5,anchor.Y-size.Height+2));
+      SetLeft(dialogueBubble,left);SetTop(dialogueBubble,top);
+      dialogueBubble.AimTail(anchor.X-left);
+    }
     int alarm,seat;
     string alarmMotion="spin";
     RackScene guestRig;
@@ -595,6 +741,7 @@ namespace Clothesline {
         cords[i].Y2=detached?y+pins[2]*buddySize+releaseOffset.Y*Recoil():y+dy+corner.Y;
         var hit=cordTargets[i];hit.X1=cords[i].X1;hit.X2=cords[i].X2;hit.Y1=cords[i].Y1;hit.Y2=cords[i].Y2;
       }
+      if(parentRack!=null&&parentRack.dialogueSpeaker==this)parentRack.PositionDialogueSpeech();
     }
   }
 }

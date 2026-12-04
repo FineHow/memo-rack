@@ -1,11 +1,13 @@
 "use client";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   EMPTY_COMPANIONS,
   newCompanion,
   dialogueFor,
   type Companion,
   type CompanionState,
+  type Dialogue,
+  type DialogueGroup,
 } from "@/lib/companion";
 import {
   saveCompanions,
@@ -20,6 +22,9 @@ import defaults from "@/public/brand/dialogue.json";
 import { Modal } from "./laundry-dialogs";
 import { PhotoEditor } from "./photo-editor";
 import { CompanionRack, MemberArt } from "./companion-rack";
+
+const taskToken = "【当前任务】";
+
 export async function companionSettings(action: string) {
   if (action !== "read") throw Error("请在我的搭子中保存设置");
   const { companionRequest, nativeToken } = await import(
@@ -40,6 +45,12 @@ export function CompanionPanel() {
     [editor, setEditor] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const dialogueFields = useRef<HTMLFieldSetElement>(null);
+  const [activePhrase, setActivePhrase] = useState<{
+    memberId: string;
+    phase: keyof Dialogue;
+    index: number;
+  } | null>(null);
   const [confirmAction, setConfirmAction] = useState<
     "remove" | "restore" | null
   >(null);
@@ -59,6 +70,43 @@ export function CompanionPanel() {
     change({
       ...pref,
       members: pref.members.map((v) => (v.id === m.id ? m : v)),
+    });
+  }
+  function updateLines(phase: keyof Dialogue, lines: string[]) {
+    if (!member) return;
+    update({
+      ...member,
+      dialogue: { ...dialogueFor(member), [phase]: lines },
+      phrases: [],
+      phraseMode: "mixed",
+    });
+  }
+  const editingPhrase =
+    activePhrase && activePhrase.memberId === member?.id ? activePhrase : null;
+  const canInsertTask =
+    !editingPhrase || editingPhrase.phase === "near" || editingPhrase.phase === "overdue";
+
+  function insertTask() {
+    if (!member || !canInsertTask) return;
+    const { phase, index } = editingPhrase ?? { phase: "near" as const, index: 0 };
+    const field = dialogueFields.current
+      ?.querySelector(`[data-phrase-phase="${phase}"]`)
+      ?.querySelectorAll("textarea")[index];
+    if (!field) return;
+    const start = editingPhrase ? field.selectionStart : field.value.length;
+    const end = editingPhrase ? field.selectionEnd : start;
+    const next = field.value.slice(0, start) + taskToken + field.value.slice(end);
+    if (next.length > field.maxLength) {
+      field.focus({ preventScroll: true });
+      return;
+    }
+    const lines = [...dialogueFor(member)[phase]];
+    lines[index] = next;
+    updateLines(phase, lines);
+    requestAnimationFrame(() => {
+      if (!field.isConnected) return;
+      field.focus();
+      field.setSelectionRange(start + taskToken.length, start + taskToken.length);
     });
   }
   function add() {
@@ -183,9 +231,21 @@ export function CompanionPanel() {
             }}
           />
           {member && (
-            <fieldset className="dialogue-fields">
+            <fieldset className="dialogue-fields" key={member.id} ref={dialogueFields}>
               <legend>搭子的台词</legend>
-              <p>每行一句，搭子会随机选一句。留空使用默认台词。</p>
+              <div className="dialogue-tools">
+                <p>每行一句，搭子随机选一句。留空使用默认台词。</p>
+                <button
+                  type="button"
+                  className="button dialogue-insert"
+                  disabled={!canInsertTask}
+                  title="插入到正在编辑的快超时或已超时台词"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={insertTask}
+                >
+                  插入当前任务
+                </button>
+              </div>
               {(
                 [
                   ["chat", "平时聊天"],
@@ -196,25 +256,21 @@ export function CompanionPanel() {
               ).map(([key, label]) => {
                 const lines = dialogueFor(member)[key];
                 const values = lines.length ? lines : [""];
-                const setLines = (entries: string[]) =>
-                  update({
-                    ...member,
-                    dialogue: { ...dialogueFor(member), [key]: entries },
-                    phrases: [],
-                    phraseMode: "mixed",
-                  });
+                const setLines = (entries: string[]) => updateLines(key, entries);
                 return (
-                  <div className="field phrase-group" key={key}>
+                  <div className="field phrase-group" key={key} data-phrase-phase={key}>
                     <strong>{label}</strong>
                     {values.map((line, index) => (
                       <div className="phrase-row" key={index}>
                         <textarea
                           rows={1}
+                          maxLength={120}
                           aria-label={label + "第" + (index + 1) + "句"}
                           placeholder={defaults[key][
                             index % defaults[key].length
                           ].replace("{任务名}", "出门散散步")}
                           value={line}
+                          onFocus={() => setActivePhrase({ memberId: member.id, phase: key, index })}
                           onChange={(e) =>
                             setLines([
                               ...values.slice(0, index),
@@ -249,9 +305,15 @@ export function CompanionPanel() {
                             aria-label={
                               "删除" + label + "第" + (index + 1) + "句"
                             }
-                            onClick={() =>
-                              setLines(values.filter((_, i) => i !== index))
-                            }
+                            onClick={() => {
+                              setLines(values.filter((_, i) => i !== index));
+                              if (editingPhrase?.phase === key && editingPhrase.index >= index) {
+                                setActivePhrase({
+                                  ...editingPhrase,
+                                  index: editingPhrase.index > index ? editingPhrase.index - 1 : Math.min(index, values.length - 2),
+                                });
+                              }
+                            }}
                           >
                             移除
                           </button>
@@ -490,7 +552,7 @@ export function CompanionPanel() {
                       change({ ...pref, chaseEnabled: e.target.checked })
                     }
                   />{" "}
-                  超时后由当前搭子镜像追逐，直到安静或完成
+                  超时提醒期间由当前搭子镜像追逐
                 </label>
               </section>
             </div>{" "}
@@ -498,8 +560,9 @@ export function CompanionPanel() {
               <summary>高级提醒设置</summary>
               {(
                 [
-                  ["重复提醒间隔（秒）", "interval", 10, 3600],
+                  ["超时重复提醒间隔（秒）", "interval", 10, 3600],
                   ["单次临期动作（秒）", "nearSeconds", 1, 60],
+                  ["单次超时提醒（秒）", "chaseSeconds", 1, 60],
                 ] as const
               ).map(([label, k, min, max]) => (
                 <label className="field" key={k}>
@@ -524,10 +587,14 @@ export function CompanionPanel() {
                 临期全员一起动作
               </label>
               <p>
-                提前多久提醒在便签架设置中调整；默认 5
-                分钟。安静和减少动画会暂停自动动作。
+                每张便签可设置提前提醒时间，默认跟随便签架设置。点击「安静」暂停提醒。
               </p>
             </details>
+            <DialogueGroups
+              members={pref.members}
+              groups={pref.dialogueGroups}
+              onChange={(dialogueGroups) => change({ ...pref, dialogueGroups })}
+            />
           </div>
         </div>
       </div>
@@ -615,6 +682,9 @@ export function CompanionPanel() {
                     displayedIds: pref.displayedIds.filter(
                       (id) => id !== member.id,
                     ),
+                    dialogueGroups: pref.dialogueGroups.filter(
+                      (group) => !group.memberIds.includes(member.id),
+                    ),
                   });
                   setSelected("");
                 }
@@ -636,5 +706,134 @@ export function CompanionPanel() {
         />
       )}
     </section>
+  );
+}
+
+function DialogueGroups({
+  members,
+  groups,
+  onChange,
+}: {
+  members: Companion[];
+  groups: DialogueGroup[];
+  onChange: (groups: DialogueGroup[]) => void;
+}) {
+  function update(group: DialogueGroup) {
+    onChange(groups.map((entry) => entry.id === group.id ? group : entry));
+  }
+  function addGroup() {
+    onChange([
+      ...groups,
+      {
+        id: crypto.randomUUID(),
+        memberIds: [members[0].id, members[1].id],
+        lines: [{ speaker: 0, text: "" }, { speaker: 1, text: "" }],
+      },
+    ]);
+  }
+  return (
+    <details className="duet-settings">
+      <summary>高级陪伴设置 · 双人对话</summary>
+      <div className="duet-settings-body">
+        <p>开启主动聊天后，空闲时会随机播放。每位搭子至少写一句。</p>
+        {groups.map((group, index) => (
+          <fieldset className="duet-editor" key={group.id}>
+            <legend className="sr-only">对话组 {index + 1}</legend>
+            <div className="duet-group-heading">
+              <strong aria-hidden="true">对话组 {index + 1}</strong>
+              <button
+                type="button"
+                className="text-button duet-remove"
+                onClick={() => onChange(groups.filter((entry) => entry.id !== group.id))}
+              >
+                移除对话组
+              </button>
+            </div>
+            <div className="duet-pair">
+              {([0, 1] as const).map((slot) => (
+                <label className="field" key={slot}>
+                  {slot === 0 ? "搭子 A" : "搭子 B"}
+                  <select
+                    value={group.memberIds[slot]}
+                    onChange={(e) => {
+                      const memberIds: DialogueGroup["memberIds"] = [...group.memberIds];
+                      memberIds[slot] = e.target.value;
+                      update({ ...group, memberIds });
+                    }}
+                  >
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id} disabled={m.id === group.memberIds[1 - slot]}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <div className="duet-lines">
+              {group.lines.map((line, i) => {
+                const updateLine = (next: typeof line) => update({
+                  ...group,
+                  lines: group.lines.map((turn, j) => i === j ? next : turn),
+                });
+                return (
+                  <div className="duet-turn" key={i}>
+                    <div className="duet-turn-heading">
+                      <select
+                        aria-label={`第 ${i + 1} 句的发言搭子`}
+                        value={line.speaker}
+                        onChange={(e) => updateLine({ ...line, speaker: e.target.value === "0" ? 0 : 1 })}
+                      >
+                        {group.memberIds.map((id, slot) => (
+                          <option key={id} value={slot}>{members.find((m) => m.id === id)?.name}</option>
+                        ))}
+                      </select>
+                      {group.lines.length > 2 && (
+                        <button
+                          type="button"
+                          className="text-button duet-remove"
+                          aria-label={`移除第 ${i + 1} 句`}
+                          onClick={() => update({ ...group, lines: group.lines.filter((_, j) => i !== j) })}
+                        >
+                          移除
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      aria-label={`第 ${i + 1} 句台词`}
+                      value={line.text}
+                      rows={2}
+                      maxLength={120}
+                      placeholder="写一句台词"
+                      onChange={(e) => updateLine({ ...line, text: e.target.value })}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="text-button duet-add-line"
+              disabled={group.lines.length >= 12}
+              onClick={() => update({
+                ...group,
+                lines: [...group.lines, { speaker: group.lines.at(-1)?.speaker === 0 ? 1 : 0, text: "" }],
+              })}
+            >
+              ＋ 添加一句
+            </button>
+          </fieldset>
+        ))}
+        <button
+          type="button"
+          className="button duet-add-group"
+          disabled={members.length < 2 || groups.length >= 24}
+          onClick={addGroup}
+        >
+          ＋ 添加对话组
+        </button>
+        {members.length < 2 && <p>添加第二位搭子后可以创建对话。</p>}
+      </div>
+    </details>
   );
 }

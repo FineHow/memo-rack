@@ -6,7 +6,7 @@ import {
   type TaskInput,
 } from "@/lib/laundry";
 import { initialDeadline, resolveDeadline } from "@/lib/note-deadline";
-import { scheduleBlocks } from "@/lib/note-schedule";
+import { scheduleDay } from "@/lib/note-schedule";
 import { reminderPhase } from "@/lib/reminders";
 
 const midnight = new Date(2026, 11, 4).getTime();
@@ -21,7 +21,7 @@ const base: TaskInput = {
 };
 
 describe("便签截止时间与排期", () => {
-  it("全天任务在本地零点逾期，零点前不触发临期提醒", () => {
+  it("全天任务在本地零点逾期，也遵循默认提前提醒", () => {
     const draft = initialDeadline(now);
     const { dueAt, allDay, deadlineMode, durationMinutes } = resolveDeadline(
       draft,
@@ -38,7 +38,7 @@ describe("便签截止时间与排期", () => {
       now,
     );
     expect(memoTime(state.tasks[0], now)).toBe("今天全天");
-    expect(reminderPhase(state.tasks[0], state, midnight - 1)).toBe("normal");
+    expect(reminderPhase(state.tasks[0], state, midnight - 1)).toBe("near");
     expect(reminderPhase(state.tasks[0], state, midnight)).toBe("overdue");
     expect(state.tasks[0].completedAt).toBeNull();
   });
@@ -112,11 +112,11 @@ describe("便签截止时间与排期", () => {
     expect(reminderPhase(moved.tasks[0], moved, midnight)).toBe("normal");
   });
 
-  it("重叠任务合并显示，保留完成状态，忽略已取消任务", () => {
+  it("同一小时的任务也各有便签，保留完成状态，忽略已取消任务", () => {
     const at = (hour: number) => midnight + hour * 3600000;
     const rows = [
       { id: "a", createdAt: at(6), dueAt: at(8), completedAt: at(7) },
-      { id: "b", createdAt: at(6), dueAt: at(10), completedAt: null },
+      { id: "b", createdAt: at(6), dueAt: at(8.5), completedAt: null },
       {
         id: "c",
         createdAt: at(8),
@@ -125,18 +125,13 @@ describe("便签截止时间与排期", () => {
         cancelledAt: at(9),
       },
       { id: "d", createdAt: at(10), dueAt: at(12), completedAt: null },
+      { id: "all", createdAt: at(6), dueAt: at(24), completedAt: null, allDay: true },
     ].map((row) => ({ ...base, ...row }));
-    const blocks = scheduleBlocks(rows, at(0), at(24));
-    expect(
-      blocks.map(({ start, end, tasks }) => [
-        start,
-        end,
-        tasks.map((task) => task.id),
-      ]),
-    ).toEqual([
-      [at(6), at(10), ["b", "a"]],
-      [at(10), at(12), ["d"]],
-    ]);
-    expect(blocks[0].tasks[1].completedAt).toBe(at(7));
+    const slots = scheduleDay(rows, at(0), at(24));
+    expect(slots[0].map((task) => task.id)).toEqual(["all"]);
+    const morning = slots[new Date(at(8)).getHours() + 1];
+    expect(morning.map((task) => task.id)).toEqual(["a", "b"]);
+    expect(morning[0].completedAt).toBe(at(7));
+    expect(slots.flat().map((task) => task.id)).not.toContain("c");
   });
 });

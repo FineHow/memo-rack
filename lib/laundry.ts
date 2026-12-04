@@ -15,6 +15,7 @@ export const PRIORITY_COLORS = {
 } as const;
 export type Priority = keyof typeof PRIORITY_COLORS;
 export type DeadlineMode = "duration" | "time" | "date";
+export const MAX_REMINDER_MINUTES = 7 * 24 * 60;
 const categoryNames: Record<string, string> = {
   工作: "WORK",
   生活: "LIFE",
@@ -35,6 +36,7 @@ export type LaundryTask = {
   allDay?: boolean;
   durationMinutes?: number | null;
   priority?: Priority | null;
+  remindBeforeMinutes?: number | null;
   createdAt: number;
   completedAt: number | null;
   demo?: boolean;
@@ -71,6 +73,7 @@ export type TaskInput = Pick<
   | "allDay"
   | "durationMinutes"
   | "priority"
+  | "remindBeforeMinutes"
 >;
 export type LaundryCommand =
   | {
@@ -107,6 +110,13 @@ function validateInput(input: TaskInput) {
     throw new Error("备注最多 500 字");
   if (!CATEGORIES.includes(input.category) || !COLORS.includes(input.color))
     throw new Error("请选择有效的纸色和分类");
+  if (
+    input.remindBeforeMinutes != null &&
+    (!Number.isInteger(input.remindBeforeMinutes) ||
+      input.remindBeforeMinutes < 0 ||
+      input.remindBeforeMinutes > MAX_REMINDER_MINUTES)
+  )
+    throw new Error("提前提醒时间须为 0–10080 分钟");
   if (
     (input.priority != null &&
       (!Object.hasOwn(PRIORITY_COLORS, input.priority) ||
@@ -242,6 +252,8 @@ export function applyCommand(
         Boolean(command.restartDeadline) ||
         task.dueAt !== input.dueAt ||
         Boolean(task.allDay) !== Boolean(input.allDay);
+      const reminderChanged =
+        (task.remindBeforeMinutes ?? null) !== (input.remindBeforeMinutes ?? null);
       if (rescheduled && input.dueAt <= now)
         throw new Error("新的截止时间需要晚于现在");
       next = {
@@ -264,7 +276,9 @@ export function applyCommand(
                       nextReminderAt: 0,
                       cooldownUntil: 0,
                     }
-                  : {}),
+                  : reminderChanged && task.dueAt > now
+                    ? { lastReminderAt: 0, lastReminderPhase: undefined, nextReminderAt: 0 }
+                    : {}),
               }
             : t,
         ),
@@ -476,13 +490,11 @@ export function urgency(task: LaundryTask, now: number, minutes = 15): Urgency {
   const remaining = task.dueAt - now;
   return remaining <= 0
     ? "overdue"
-    : task.allDay
-      ? "calm"
-      : remaining <= minutes * 60000
-        ? "urgent"
-        : remaining <= 3600000
-          ? "soon"
-          : "calm";
+    : remaining <= (task.remindBeforeMinutes ?? minutes) * 60000
+      ? "urgent"
+      : !task.allDay && remaining <= 3600000
+        ? "soon"
+        : "calm";
 }
 export function countdown(dueAt: number, now: number) {
   const seconds = Math.max(0, Math.ceil(Math.abs(dueAt - now) / 1000));

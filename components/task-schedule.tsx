@@ -1,32 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CalendarDays, ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
 import {
-  CalendarDays,
-  ChevronLeft,
-  ChevronRight,
-  RotateCcw,
-} from "lucide-react";
-import {
-  categoryLabel,
-  clockLabel,
-  dateLabel,
-  deadlineLabel,
-  localDay,
-  type LaundryTask,
+  categoryLabel, clockLabel, dateLabel, deadlineLabel, localDay, type LaundryTask,
 } from "@/lib/laundry";
 import { dispatchLaundry } from "@/lib/laundry-store";
-import { scheduleBlocks } from "@/lib/note-schedule";
+import { scheduleDay } from "@/lib/note-schedule";
 import { Modal } from "./laundry-dialogs";
 
-const hour = 3600000;
-const rowHeight = 52;
-
 export function TaskSchedule({
-  tasks,
-  now,
-  openTask,
-  notify,
+  tasks, now, openTask, notify,
 }: {
   tasks: LaundryTask[];
   now: number;
@@ -34,63 +18,30 @@ export function TaskSchedule({
   notify: (message: string) => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<{
-    ids: string[];
-    period: string;
-  } | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
   const first = now ? localDay(now, offset).getTime() : 0;
   const second = now ? localDay(now, offset + 1).getTime() : 0;
   const end = now ? localDay(now, offset + 2).getTime() : 0;
-  const hours = Math.max((second - first) / hour, (end - second) / hour);
-  const days = useMemo(
-    () =>
-      first
-        ? [
-            [first, second],
-            [second, end],
-          ].map(([start, next]) => ({
-            start,
-            end: next,
-            blocks: scheduleBlocks(tasks, start, next),
-          }))
-        : [],
-    [tasks, first, second, end],
-  );
-  const initialHour = days.length
-    ? Math.min(
-        24,
-        ...days.flatMap((day) =>
-          day.blocks.map((block) =>
-            Math.floor((block.start - day.start) / hour),
-          ),
-        ),
-      )
-    : 24;
-  const anchor = useRef({ now, initialHour });
+  const days = useMemo(() => first
+    ? [{ start: first, slots: scheduleDay(tasks, first, second) },
+       { start: second, slots: scheduleDay(tasks, second, end) }]
+    : [], [tasks, first, second, end]);
+  const initialSlot = days[0]?.slots.findIndex((slot) => slot.length > 0) ?? -1;
+  const anchor = useRef(0);
   useEffect(() => {
-    anchor.current = { now, initialHour };
-  }, [now, initialHour]);
+    anchor.current = initialSlot >= 0 ? initialSlot : offset === 0 ? new Date(now).getHours() + 1 : 8;
+  }, [now, offset, initialSlot]);
   useEffect(() => {
-    const { now, initialHour } = anchor.current;
-    if (scroll.current)
-      scroll.current.scrollTop =
-        Math.max(
-          0,
-          initialHour < 24
-            ? initialHour - 1
-            : offset === 0
-              ? new Date(now).getHours() - 1
-              : 7,
-        ) * rowHeight;
+    const container = scroll.current;
+    const row = container?.querySelector<HTMLElement>('[data-slot="' + anchor.current + '"]');
+    if (container && row) container.scrollTop = Math.max(0, row.offsetTop - 28);
   }, [first, offset]);
 
-  const close = useCallback(() => {
-    setSelected(null);
-  }, []);
-  const details = tasks.filter((task) => selected?.ids.includes(task.id));
+  const close = useCallback(() => setSelected(null), []);
+  const detail = tasks.find((task) => task.id === selected);
   async function restore(task: LaundryTask) {
     if (busy) return;
     setBusy(true);
@@ -105,35 +56,17 @@ export function TaskSchedule({
       setBusy(false);
     }
   }
+
   return (
     <section className="collected-panel schedule-panel">
       <div className="panel-heading">
-        <h2>
-          <CalendarDays size={18} />
-          便签排期
-        </h2>
+        <h2><CalendarDays size={18} />便签排期</h2>
         <div className="schedule-nav">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="前两天"
-            onClick={() => setOffset(offset - 2)}
-          >
+          <button type="button" className="icon-button" aria-label="前两天" onClick={() => setOffset(offset - 2)}>
             <ChevronLeft size={17} />
           </button>
-          <button
-            type="button"
-            className="note-inline-button"
-            onClick={() => setOffset(0)}
-          >
-            今天
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="后两天"
-            onClick={() => setOffset(offset + 2)}
-          >
+          <button type="button" className="note-inline-button" onClick={() => setOffset(0)}>今天</button>
+          <button type="button" className="icon-button" aria-label="后两天" onClick={() => setOffset(offset + 2)}>
             <ChevronRight size={17} />
           </button>
         </div>
@@ -142,153 +75,55 @@ export function TaskSchedule({
         <span>时间</span>
         {days.map((day, i) => (
           <div key={day.start}>
-            <strong>
-              {offset === 0
-                ? i === 0
-                  ? "今天"
-                  : "明天"
-                : dateLabel(day.start)}
-            </strong>
+            <strong>{offset === 0 ? i === 0 ? "今天" : "明天" : dateLabel(day.start)}</strong>
             {offset === 0 && <small>{dateLabel(day.start)}</small>}
           </div>
         ))}
       </div>
-      <div
-        className="schedule-scroll"
-        ref={scroll}
-        tabIndex={0}
-        role="region"
-        aria-label="排期时间轴"
-      >
-        <div className="schedule-grid" style={{ height: hours * rowHeight }}>
-          <div className="schedule-hours" aria-hidden="true">
-            {Array.from({ length: hours }, (_, i) => (
-              <span key={i} style={{ top: i * rowHeight }}>
-                {clockLabel(first + i * hour)}
-              </span>
+      <div className="schedule-scroll" ref={scroll} tabIndex={0} role="region" aria-label="排期时间轴">
+        {days.length > 0 && (
+          <div className="schedule-grid">
+            {Array.from({ length: 25 }, (_, i) => (
+              <div className="schedule-row" data-slot={i} key={i}>
+                <span className="schedule-hour">{i === 0 ? "全天" : String(i - 1).padStart(2, "0") + ":00"}</span>
+                {days.map((day) => (
+                  <div className="schedule-day" key={day.start}>
+                    {i === 0 && !day.slots.some((slot) => slot.length) && <span className="schedule-empty">当天暂无安排</span>}
+                    {day.slots[i].map((task) => {
+                      const done = task.completedAt !== null;
+                      const time = task.allDay ? "全天" : clockLabel(task.dueAt) + " 截止";
+                      return (
+                        <button
+                          key={task.id}
+                          type="button"
+                          className={"schedule-block " + (done ? "schedule-completed" : "color-" + task.color)}
+                          onClick={() => {
+                            if (!done) openTask(task.id);
+                            else { setError(""); setSelected(task.id); }
+                          }}
+                        >
+                          <strong className={done ? "schedule-done-title" : ""}>{task.title}</strong>
+                          <small>{time}{done ? " · 已完成" : ""}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
             ))}
           </div>
-          {days.map((day) => (
-            <div className="schedule-day" key={day.start}>
-              {!day.blocks.length && (
-                <span className="schedule-empty">当天暂无安排</span>
-              )}
-              {day.blocks.map((block) => {
-                const last =
-                  block.end === day.end ? "24:00" : clockLabel(block.end);
-                const period = `${clockLabel(block.start)}–${last}`;
-                const firstTask = block.tasks[0];
-                const allDone = block.tasks.every(
-                  (task) => task.completedAt !== null,
-                );
-                const compact =
-                  ((block.end - block.start) * rowHeight) / hour < 27;
-                const label =
-                  firstTask.title +
-                  (block.tasks.length > 1
-                    ? ` · +${block.tasks.length - 1}`
-                    : "");
-                return (
-                  <button
-                    key={firstTask.id}
-                    type="button"
-                    className={
-                      "schedule-block " +
-                      (allDone
-                        ? "schedule-completed"
-                        : block.tasks.length === 1
-                          ? "color-" + firstTask.color
-                          : "schedule-group")
-                    }
-                    data-compact={compact}
-                    style={{
-                      top: ((block.start - day.start) * rowHeight) / hour,
-                      height: ((block.end - block.start) * rowHeight) / hour,
-                    }}
-                    aria-label={`${label}，${period}${allDone ? "，已完成" : ""}`}
-                    title={`${period} · ${label}`}
-                    onClick={() => {
-                      if (
-                        block.tasks.length === 1 &&
-                        firstTask.completedAt === null
-                      )
-                        openTask(firstTask.id);
-                      else {
-                        setError("");
-                        setSelected({
-                          ids: block.tasks.map((task) => task.id),
-                          period,
-                        });
-                      }
-                    }}
-                  >
-                    <strong
-                      className={
-                        firstTask.completedAt !== null
-                          ? "schedule-done-title"
-                          : ""
-                      }
-                    >
-                      {label}
-                    </strong>
-                    <small>{period}</small>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </div>
+        )}
       </div>
-      {selected && (
-        <Modal
-          title={selected.period + " 的安排"}
-          close={close}
-          className="schedule-detail"
-        >
-          {details.map((task) => (
-            <div
-              className={
-                "schedule-detail-row" +
-                (task.completedAt !== null ? " schedule-detail-done" : "")
-              }
-              key={task.id}
-            >
-              <div>
-                <strong>{task.title}</strong>
-                <small>
-                  {categoryLabel(task.category)} · {deadlineLabel(task, now)}
-                  {task.completedAt !== null && " · 已完成"}
-                </small>
-              </div>
-              {task.completedAt !== null ? (
-                <button
-                  className="button"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => restore(task)}
-                >
-                  <RotateCcw size={14} />
-                  撤销完成
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => {
-                    close();
-                    openTask(task.id);
-                  }}
-                >
-                  查看
-                </button>
-              )}
-            </div>
-          ))}
-          {error && (
-            <p className="form-error" role="alert">
-              {error}
-            </p>
-          )}
+      {detail && (
+        <Modal title={detail.title} close={close} className="schedule-detail">
+          <div className="schedule-detail-row schedule-detail-done">
+            <div><small>{categoryLabel(detail.category)} · {deadlineLabel(detail, now)} · 已完成</small></div>
+            <button className="button" type="button" disabled={busy} onClick={() => restore(detail)}>
+              <RotateCcw size={14} />撤销完成
+            </button>
+          </div>
+          {detail.note && <p className="detail-note">{detail.note}</p>}
+          {error && <p className="form-error" role="alert">{error}</p>}
         </Modal>
       )}
     </section>

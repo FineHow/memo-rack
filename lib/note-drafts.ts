@@ -6,6 +6,7 @@ export type NoteDraft = {
   note: string;
   category: LaundryTask["category"];
   priority: Priority;
+  remindBeforeMinutes?: number | null;
   deadline: DeadlineDraft;
   originalDeadline?: number;
 };

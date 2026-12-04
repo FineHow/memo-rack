@@ -69,6 +69,7 @@ export function NoteEditorWindow() {
       <CreateNoteDialog
         task={task}
         recentCategory={state.recentCategory}
+        defaultReminderMinutes={state.settings.urgentMinutes}
         reducedMotion={state.settings.reducedMotion}
         standalone
         close={close}

@@ -87,11 +87,11 @@ export function StudioDetails() {
             <span>Windows · v1.0</span>
           </div>
           <div className="studio-product-art" aria-hidden="true">
-            <img src="/brand/app-icon.png" alt="" width="68" height="68" />
+            <img src="/brand/memo-rack-logo.svg" alt="" width="72" height="72" />
           </div>
         </article>
         <p>
-          我们是像素无限工作室，喜欢把日常做成有趣、好用的软件与内容。“晾一晾便签”是我们做的一款桌面待办产品。
+          我们是像素无限工作室，喜欢把日常做成有趣、好用的软件与内容。“晾一晾”是我们做的一款陪伴性桌面待办产品。
         </p>
         <p>
           如果你喜欢这个软件，想了解我们的新作品，或有改进建议，欢迎通过下方方式找到我们。

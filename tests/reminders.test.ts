@@ -101,7 +101,7 @@ describe("跨端提醒契约", () => {
       dialogue: {
         chat: ["嗨！"],
         near: ["快到啦"],
-        overdue: ["{姓名} {任务名} {剩余时间}"],
+        overdue: ["{姓名} 【当前任务】 {剩余时间}"],
         done: ["收好啦！"],
       },
     };
@@ -112,6 +112,31 @@ describe("跨端提醒契约", () => {
       "阿杰 <script> 已超时 1 分钟",
     );
     expect(companionLine(m, "done", todo, due)).toBe("收好啦！");
+  });
+  it("自定义提前提醒触发一次，关闭时仍保留超时提醒", () => {
+    const customized = { ...task("custom", now + 45 * 60000), remindBeforeMinutes: 45 };
+    const off = { ...task("off", now + 60000), remindBeforeMinutes: 0 };
+    const initial = state([customized, off]);
+    expect(nextReminder(initial, now - 1, 60)).toBeUndefined();
+    expect(nextReminder(initial, now, 60)?.id).toBe("custom");
+    const recorded = applyCommand(initial, { type: "reminded", id: "custom", phase: "near", interval: 60 }, now);
+    expect(nextReminder(recorded, now + 60000, 60)?.id).toBe("off");
+    const offRecorded = applyCommand(recorded, { type: "reminded", id: "off", phase: "overdue", interval: 3600 }, now + 60000);
+    expect(nextReminder(offRecorded, customized.dueAt, 60)?.id).toBe("custom");
+    const updated = applyCommand(recorded, { type: "update", id: "custom",
+      input: { ...customized, remindBeforeMinutes: 30 } }, now);
+    expect(updated.tasks[0].lastReminderPhase).toBeUndefined();
+  });
+  it("双人对话保存两个发言人，拒绝失效成员和单人对话", () => {
+    const members = [newCompanion("a"), newCompanion("b")];
+    const normalized = validateCompanions({ ...EMPTY_COMPANIONS, members, dialogueGroups: [
+      { id: "pair", memberIds: ["a", "b"], lines: [{ speaker: 0, text: " 早！ " }, { speaker: 1, text: "早。" }] },
+    ] });
+    expect(normalized.dialogueGroups[0].lines[0].text).toBe("早！");
+    expect(() => validateCompanions({ ...normalized, members: members.slice(0, 1) })).toThrow();
+    expect(() => validateCompanions({ ...normalized, dialogueGroups: [
+      { ...normalized.dialogueGroups[0], lines: [{ speaker: 0, text: "只有一句" }] },
+    ] })).toThrow();
   });
   it("旧配置全部成员保留，身份稳定、旧暴走只迁入临期", () => {
     const legacy = {

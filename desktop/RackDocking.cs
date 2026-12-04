@@ -22,7 +22,7 @@ namespace Clothesline {
     Vector dragGrip;
     Size rackExtent;
     double rackScale, logicalHeight;
-    bool edgeParked, edgeWasHot, rackDragging, rackMoved;
+    bool edgeParked, edgeHiding, edgeWasHot, rackDragging, rackMoved, rackOnWheels;
     TimeSpan? pointerLeftAt;
 
     static bool IsSide(RackEdge edge) { return edge == RackEdge.Left || edge == RackEdge.Right; }
@@ -59,7 +59,7 @@ namespace Clothesline {
         logicalWidth = SideWidth;
         logicalHeight = Math.Min(SideHeight, area.Height / rackScale);
       } else {
-        logicalHeight = rackEdge == RackEdge.Bottom ? BottomHeight : TopHeight;
+        logicalHeight = rackOnWheels ? BottomHeight : TopHeight;
         rackScale = Math.Min(prefs.scale, Math.Min(area.Width / 540, area.Height / logicalHeight));
         logicalWidth = Math.Min(HorizontalWidth, area.Width / rackScale);
       }
@@ -74,6 +74,9 @@ namespace Clothesline {
       var area = ScreenArea(screen);
       var previousExtent = rackExtent;
       rackScreen = screen; rackEdge = edge;
+      double floorScale=Math.Min(prefs.scale,Math.Min(area.Width/540,area.Height/BottomHeight));
+      double lowerArea=(area.Height-BottomHeight*floorScale)*.75;
+      rackOnWheels = edge == RackEdge.Bottom || edge == RackEdge.Top && origin.Y > area.Top + Math.Max(0,lowerArea);
       SizeRack(area);
       if (keepCenter) {
         if (IsSide(edge)) origin.Y += (previousExtent.Height - rackExtent.Height) / 2;
@@ -85,12 +88,13 @@ namespace Clothesline {
       if (edge == RackEdge.Bottom) origin.Y = area.Bottom - rackExtent.Height;
       if (edge == RackEdge.Top && origin.Y - area.Top < 12 * rackScale) origin.Y = area.Top;
       rackOrigin = origin;
-      double drop = edge == RackEdge.Top ? origin.Y - area.Top : 0;
+      bool suspended = edge == RackEdge.Top && !rackOnWheels;
+      double drop = suspended ? origin.Y - area.Top : 0;
       Width = rackExtent.Width; Height = rackExtent.Height + drop;
       Canvas.SetTop(root, drop);
       for (int i = 0; i < suspension.Length; i++) {
         var line = suspension[i];
-        line.Visibility = edge == RackEdge.Top ? Visibility.Visible : Visibility.Collapsed;
+        line.Visibility = suspended ? Visibility.Visible : Visibility.Collapsed;
         line.X1 = line.X2 = rackExtent.Width * (i == 0 ? .15 : .85);
         line.Y1 = 0; line.Y2 = drop + 51 * rackScale;
         line.StrokeThickness = 2.5 * rackScale;
@@ -159,13 +163,54 @@ namespace Clothesline {
       SaveAppearance();
     }
 
-    void HideRackAtEdge() {
-      edgeParked = true;
+    void HideRackAtEdge(bool animate = true) {
+      if (edgeParked || edgeHiding) return;
       pointerLeftAt = null;
-      StopActiveCue();
+      if (!animate || !IsVisible || ReducedMotion) {
+        FinishRackHide();
+        return;
+      }
+      edgeHiding = true;
+      SlideRack(CurrentRackOffset(), OffscreenRackOffset(), true);
+    }
+
+    void FinishRackHide() {
+      edgeHiding = false;
+      edgeParked = true;
       Hide();
+      rigSurface.RenderTransform = Transform.Identity;
       ParkRack();
       SetChrome(false);
+    }
+
+    Vector CurrentRackOffset() {
+      var transform = rigSurface.RenderTransform.Value;
+      return new Vector(transform.OffsetX, transform.OffsetY);
+    }
+
+    Vector OffscreenRackOffset() {
+      switch (rackEdge) {
+        case RackEdge.Left: return new Vector(-Width, 0);
+        case RackEdge.Right: return new Vector(Width, 0);
+        case RackEdge.Bottom: return new Vector(0, Height);
+        default: return new Vector(0, -Height);
+      }
+    }
+
+    void SlideRack(Vector from, Vector to, bool hiding) {
+      var shift = new TranslateTransform(from.X, from.Y);
+      var duration = TimeSpan.FromMilliseconds(hiding ? 240 : 170);
+      var easing = new QuadraticEase { EasingMode = hiding ? EasingMode.EaseInOut : EasingMode.EaseOut };
+      var x = new DoubleAnimation(from.X, to.X, duration) { EasingFunction = easing };
+      var y = new DoubleAnimation(from.Y, to.Y, duration) { EasingFunction = easing };
+      y.Completed += delegate {
+        if (rigSurface.RenderTransform != shift) return;
+        if (hiding) FinishRackHide();
+        else rigSurface.RenderTransform = Transform.Identity;
+      };
+      rigSurface.RenderTransform = shift;
+      shift.BeginAnimation(TranslateTransform.XProperty, x);
+      shift.BeginAnimation(TranslateTransform.YProperty, y);
     }
 
     void ParkRack() {
@@ -196,21 +241,15 @@ namespace Clothesline {
       }
       bool wasParked = edgeParked;
       edgeParked = false;
+      edgeHiding = false;
       pointerLeftAt = edgeClock.Elapsed;
       if (wasParked) KeepHandleVisible();
+      var from = wasParked && !pin ? OffscreenRackOffset() : CurrentRackOffset();
+      if (!ReducedMotion && from != new Vector()) SlideRack(from, new Vector(), false);
+      else rigSurface.RenderTransform = Transform.Identity;
       Show();
       Topmost = true;
       if (pin) Activate();
-      else if (wasParked && !ReducedMotion) {
-        var shift = new TranslateTransform();
-        rigSurface.RenderTransform = shift;
-        var x = rackEdge == RackEdge.Left ? -Width : rackEdge == RackEdge.Right ? Width : 0;
-        var y = rackEdge == RackEdge.Top ? -Height : rackEdge == RackEdge.Bottom ? Height : 0;
-        var easing = new QuadraticEase { EasingMode = EasingMode.EaseOut };
-        var duration = TimeSpan.FromMilliseconds(170);
-        shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, 0, duration) { EasingFunction = easing });
-        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, 0, duration) { EasingFunction = easing });
-      }
       UpdateHideButton();
     }
 
@@ -219,7 +258,7 @@ namespace Clothesline {
       bool atEdge = CursorAtDockEdge(cursor);
       bool entered = atEdge && !edgeWasHot;
       edgeWasHot = atEdge;
-      if (edgeParked) {
+      if (edgeParked || edgeHiding) {
         if (entered) ShowDockedRack(false);
         return;
       }

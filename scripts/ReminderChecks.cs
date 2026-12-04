@@ -49,6 +49,27 @@ class ReminderChecks {
     var cutCat=(Canvas)Call(rack,"FriendArt",new Friend{template="cat",result=asset},200d);
     var catFrame=(Image)cutCat.Children[1];Check(catFrame.Source!=null&&!catFrame.Clip.FillContains(new Point(100,96))&&catFrame.Clip.FillContains(new Point(100,178)),"cat frame exposes face and keeps body");
     Check(((System.Collections.Generic.List<ClothBinding>)Field(rack,"bindings")).Count==0,"no synthetic task on empty rack");
+    var secondSpeaker=new Friend{id="duet-check",name="聊天搭子",mode="photo",original=Friend.CatPhoto,result=Friend.CatPhoto};
+    var dialogue=new DialogueGroup{id="rack-duet",memberIds=new[]{friends.currentId,secondSpeaker.id},lines=new[]{
+      new DialogueTurn{speaker=0,text="这是一句长一点的台词，看看这个对话框能不能完整显示。"},
+      new DialogueTurn{speaker=1,text="可以，轮到我说啦。"}}};
+    friends.members=friends.members.Concat(new[]{secondSpeaker}).ToArray();friends.displayedIds=dialogue.memberIds;
+    friends.dialogueGroups=new[]{dialogue};friends.autoChat=false;
+    api("save2",serializer.Serialize(friends));Pump(100);
+    var dialogueScene=(RackScene)Field(rack,"scene");int originalWindows=app.Windows.Count;
+    Call(rack,"ShowDialogueGroup",dialogue);
+    var firstBubble=(SpeechBubble)Field(dialogueScene,"dialogueBubble");
+    Check(firstBubble!=null&&VisualTreeHelper.GetParent(firstBubble)==dialogueScene&&app.Windows.Count==originalWindows,"duet is drawn on the rack without a new window");
+    var firstText=(TextBlock)firstBubble.Child;
+    Check(firstText.Text==dialogue.lines[0].text&&firstText.FontSize>=17&&firstBubble.DesiredSize.Width>150,"first speaker uses a wider, larger wrapped bubble");
+    double firstCenter=Canvas.GetLeft(firstBubble)+firstBubble.DesiredSize.Width/2;
+    var nextDialogueTurn=(EventHandler)Field(rack,"duetTick");nextDialogueTurn(null,EventArgs.Empty);
+    var secondBubble=(SpeechBubble)Field(dialogueScene,"dialogueBubble");
+    Check(secondBubble!=null&&((TextBlock)secondBubble.Child).Text==dialogue.lines[1].text&&Canvas.GetLeft(secondBubble)+secondBubble.DesiredSize.Width/2>firstCenter,"reply comes from the second companion");
+    Check(!dialogueScene.Children.Contains(firstBubble)&&Field(rack,"companionPopup")==null,"previous bubble clears and no corner popup is created");
+    nextDialogueTurn(null,EventArgs.Empty);
+    Check(Field(dialogueScene,"dialogueBubble")==null&&!((DispatcherTimer)Field(rack,"duetTimer")).IsEnabled,"dialogue removes its last bubble when finished");
+    friends=serializer.Deserialize<Friends>(api("read2",""));friends.dialogueGroups=new DialogueGroup[0];
     var own=new Friend{id="custom-test",name="自己的小人",template="uploaded",mode="doll",original=asset,working=asset,result=asset,customDoll=new CustomDoll{source=asset,cutout=asset,opening=new[]{new[]{.3,.2},new[]{.6,.25},new[]{.45,.45}}}};
     friends.members=new[]{own};friends.displayedIds=new[]{own.id};friends.currentId=own.id;api("save2",serializer.Serialize(friends));
     friends=serializer.Deserialize<Friends>(api("read2",""));var ownArt=(Border)Call(rack,"FriendArt",friends.members[0],170d);Check(((Image)ownArt.Child).Source!=null&&friends.members[0].customDoll.opening.Length==3,"native custom template keeps its opening and renders its full saved composite");

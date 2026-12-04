@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import cast from "@/public/brand/cast.json";
 import { useSystemReducedMotion } from "@/lib/use-reduced-motion";
-import type { Companion, CompanionState } from "@/lib/companion";
+import { starterCompanions, type Companion, type CompanionState, type DialogueGroup } from "@/lib/companion";
 import {
   nativeToken,
   saveCompanions,
@@ -77,6 +77,7 @@ type Cue = {
   preview: boolean;
   pursuit: boolean;
 };
+const fallbackCompanion = starterCompanions().members[0];
 export function CompanionRack({
   preferences,
   previewOnly = false,
@@ -96,6 +97,7 @@ export function CompanionRack({
     { state } = useLaundry(),
     now = useClock();
   const pref = preferences || companions.state;
+  const primary = pref.members.find((m) => m.id === pref.currentId) ?? pref.members[0];
   const membersById = useMemo(
     () => new Map(pref.members.map((m) => [m.id, m])),
     [pref.members],
@@ -109,6 +111,9 @@ export function CompanionRack({
     done?: boolean;
     until: number;
   } | null>(null);
+  const [duet, setDuet] = useState<{ group: DialogueGroup; start: number } | null>(null);
+  const duetTime = duet ? Math.floor((now - duet.start) / 4000) : -1;
+  const duetTurn = !cue && pref.autoChat && !isQuiet(state, now) ? duet?.group.lines[duetTime] : undefined;
   const nextChat = useRef(0);
   useEffect(() => {
     nextChat.current = 0;
@@ -158,7 +163,7 @@ export function CompanionRack({
           (cue?.phase === "overdue"
             ? pref.currentId
             : cue?.memberId || (previewOnly ? selectedId : undefined)),
-      ) || pref.members.find((m) => m.id === pref.currentId);
+      ) || primary || (!previewOnly ? fallbackCompanion : undefined);
   useEffect(() => {
     const tick = setTimeout(() => {
       if (!now) return;
@@ -169,8 +174,7 @@ export function CompanionRack({
             task.completedAt !== null ||
             task.cancelledAt ||
             isQuiet(state, now) ||
-            reminderPhase(task, state, now) !== cue.phase ||
-            (!cue.pursuit && !pref.enabled))
+            reminderPhase(task, state, now) !== cue.phase)
         ) {
           setCue(null);
           return;
@@ -181,12 +185,11 @@ export function CompanionRack({
         }
         return;
       }
-      if (
-        (!previewOnly && !pref.enabled) ||
-        pending.current ||
-        isQuiet(state, now)
-      )
+      if (isQuiet(state, now)) {
+        if (duet) setDuet(null);
         return;
+      }
+      if (pending.current) return;
       // A desktop-hosted board reflects native reminders without acknowledging them twice.
       const native = !!nativeToken();
       const next = previewOnly
@@ -195,19 +198,24 @@ export function CompanionRack({
           ? state.tasks.find((t) => {
               const phase = reminderPhase(t, state, now);
               return (
-                phase === "overdue" ||
-                (phase === "near" &&
-                  t.lastReminderPhase === "near" &&
-                  (t.lastReminderAt ?? 0) + pref.nearSeconds * 1000 > now)
+                (phase === "near" || phase === "overdue") &&
+                t.lastReminderPhase === phase &&
+                (t.lastReminderAt ?? 0) + (phase === "near" ? pref.nearSeconds : pref.chaseSeconds) * 1000 > now
               );
             })
           : nextReminder(state, now, pref.interval);
       if (!next) {
-        if (!pref.autoChat || pref.chatSeconds < 10 || pref.chatSeconds > 3600)
+        if ((!previewOnly && !pref.enabled) || !pref.autoChat || duetTurn ||
+          pref.chatSeconds < 10 || pref.chatSeconds > 3600)
           return;
         if (!nextChat.current) nextChat.current = now;
         if (now >= nextChat.current && (!chat || chat.until <= now)) {
-          const m = pref.members.find((m) => m.id === pref.currentId);
+          const m = primary;
+          if (!native && !previewOnly && pref.dialogueGroups.length && Math.random() < .5) {
+            setDuet({ group: pref.dialogueGroups[Math.floor(Math.random() * pref.dialogueGroups.length)], start: now });
+            nextChat.current = now + pref.chatSeconds * 1000;
+            return;
+          }
           if (m) {
             setChat({
               id: m.id,
@@ -224,8 +232,8 @@ export function CompanionRack({
         return;
       }
 
-      const m = pref.members.find((m) => m.id === pref.currentId);
-      if (!m) return;
+      if (duet) setDuet(null);
+      const m = primary ?? fallbackCompanion;
       const phase = reminderPhase(next, state, now) as "near" | "overdue";
       pending.current = true;
       const record = native
@@ -242,7 +250,8 @@ export function CompanionRack({
             id: next.id,
             memberId: m.id,
             phase,
-            until: phase === "near" ? now + 1000 * pref.nearSeconds : Infinity,
+            until: (native ? next.lastReminderAt ?? now : now) +
+              1000 * (phase === "near" ? pref.nearSeconds : pref.chaseSeconds),
             choice: Math.random(),
             preview: false,
             pursuit: !native && phase === "overdue" && pref.chaseEnabled,
@@ -254,7 +263,7 @@ export function CompanionRack({
         });
     }, 0);
     return () => clearTimeout(tick);
-  }, [now, state, cue, task, pref, previewOnly, chat]);
+  }, [now, state, cue, task, pref, previewOnly, chat, primary, duet, duetTurn]);
   const chase =
     !!cue &&
     cue.phase === "overdue" &&
@@ -287,7 +296,7 @@ export function CompanionRack({
       id: state.tasks.find((t) => !t.completedAt && !t.cancelledAt)?.id || "",
       memberId: member.id,
       phase,
-      until: phase === "near" ? now + 1000 * pref.nearSeconds : Infinity,
+      until: now + 1000 * (phase === "near" ? pref.nearSeconds : pref.chaseSeconds),
       choice,
       preview: true,
       pursuit: phase === "overdue" && pref.chaseEnabled,
@@ -300,22 +309,25 @@ export function CompanionRack({
     ? doneChat.id
     : cue
       ? member?.id
-      : chat && chat.until > now
+      : duetTurn
+        ? duet?.group.memberIds[duetTurn.speaker]
+        : chat && chat.until > now
         ? chat.id
         : undefined;
-  const baseIds =
-    !previewOnly && speakingId && !pref.displayedIds.includes(speakingId)
-      ? [...pref.displayedIds, speakingId]
-      : pref.displayedIds;
+  const baseIds = [...new Set([
+    ...(pref.enabled || previewOnly ? pref.displayedIds : []),
+    ...(duetTurn && duet ? duet.group.memberIds : []),
+    ...(!previewOnly && speakingId ? [speakingId] : []),
+  ])];
   const displayIds =
     previewOnly && selectedId && !pref.displayedIds.includes(selectedId)
       ? [...pref.displayedIds, selectedId]
       : baseIds;
   const previewTask = state.tasks.find((t) => !t.completedAt && !t.cancelledAt);
   const displayed =
-    pref.enabled || previewOnly
+    pref.enabled || previewOnly || cue
       ? displayIds
-          .map((id) => membersById.get(id))
+          .map((id) => membersById.get(id) ?? (cue && id === fallbackCompanion.id ? fallbackCompanion : undefined))
           .filter((m): m is Companion => !!m)
       : [];
   function reorder(id: string, delta: number) {
@@ -350,7 +362,9 @@ export function CompanionRack({
           now,
           cue.choice,
         )
-      : chat && chat.until > now
+      : duetTurn
+        ? duetTurn.text
+        : chat && chat.until > now
         ? chat.text
         : "";
   const speech = line && (
@@ -449,10 +463,10 @@ export function CompanionRack({
               {(!chase || member?.id !== m.id) && speakingId === m.id && speech}
             </div>
           ))}
-          {previewOnly && previewTask && (
+          {(cue && task || previewOnly && previewTask) && (
             <div className="preview-task">
-              <b>{task?.title || previewTask.title}</b>
-              <small>提醒搭子：{member?.name || "等待好友"}</small>
+              <b>{task?.title || previewTask?.title}</b>
+              <small>{cue?.phase === "overdue" ? "已超时" : "提醒搭子：" + (member?.name || "等待好友")}</small>
             </div>
           )}
         </div>

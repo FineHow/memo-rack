@@ -15,6 +15,7 @@ import {
   CATEGORIES,
   categoryLabel,
   PRIORITY_COLORS,
+  MAX_REMINDER_MINUTES,
   type LaundryTask,
   type Priority,
   type TaskInput,
@@ -197,6 +198,7 @@ function initialNote(
       priorities.find(([key]) => PRIORITY_COLORS[key] === task?.color)?.[0] ??
       "normal",
     deadline: initialDeadline(Date.now(), task),
+    remindBeforeMinutes: task?.remindBeforeMinutes ?? null,
     originalDeadline: task?.dueAt,
   };
 }
@@ -208,6 +210,7 @@ export const CreateNoteDialog = memo(function CreateNoteDialog({
   notify,
   standalone = false,
   reducedMotion = false,
+  defaultReminderMinutes = 5,
 }: {
   task?: LaundryTask;
   recentCategory?: LaundryTask["category"] | null;
@@ -215,6 +218,7 @@ export const CreateNoteDialog = memo(function CreateNoteDialog({
   notify: (message: string) => void;
   standalone?: boolean;
   reducedMotion?: boolean;
+  defaultReminderMinutes?: number;
 }) {
   const key = task ? "edit:" + task.id : "new";
   const [baseline] = useState(() =>
@@ -330,6 +334,7 @@ export const CreateNoteDialog = memo(function CreateNoteDialog({
       deadlineMode,
       durationMinutes,
       companionId: null,
+      remindBeforeMinutes: input.remindBeforeMinutes ?? null,
     };
     try {
       await dispatchLaundry({
@@ -493,6 +498,35 @@ export const CreateNoteDialog = memo(function CreateNoteDialog({
               setInput((current) => ({ ...current, deadline }))
             }
           />
+          <div className="note-reminder-options">
+            <label className="note-field">
+              提前提醒
+              <select
+                value={input.remindBeforeMinutes == null ? "default" : input.remindBeforeMinutes === 0 ? "off" : "custom"}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setInput({ ...input, remindBeforeMinutes: value === "off" ? 0 : value === "custom" ? 5 : null });
+                }}
+              >
+                <option value="default">默认提前 {defaultReminderMinutes} 分钟</option>
+                <option value="off">关闭提前提醒</option>
+                <option value="custom">自定义提前时间</option>
+              </select>
+            </label>
+            {input.remindBeforeMinutes != null && input.remindBeforeMinutes !== 0 && (
+              <label className="note-field">
+                提前分钟数
+                <input
+                  type="number"
+                  min={1}
+                  max={MAX_REMINDER_MINUTES}
+                  required
+                  value={input.remindBeforeMinutes > 0 ? input.remindBeforeMinutes : ""}
+                  onChange={(e) => setInput({ ...input, remindBeforeMinutes: e.target.valueAsNumber || -1 })}
+                />
+              </label>
+            )}
+          </div>
           <div className="note-meta">
             <PrioritySelector
               value={input.priority}

@@ -25,7 +25,7 @@ export function reminderPhase(
     return state.currentTaskId === task.id ? "processing" : "snoozed";
   return now >= task.dueAt
     ? "overdue"
-    : !task.allDay && task.dueAt - now <= state.settings.urgentMinutes * 60000
+    : task.dueAt - now <= (task.remindBeforeMinutes ?? state.settings.urgentMinutes) * 60000
       ? "near"
       : "normal";
 }
@@ -40,8 +40,9 @@ export function nextReminder(
       const phase = reminderPhase(t, state, now);
       return (
         (phase === "near" || phase === "overdue") &&
-        ((t.lastReminderPhase !== phase && (t.cooldownUntil ?? 0) <= now) ||
-          ((t.nextReminderAt ?? 0) <= now && (t.cooldownUntil ?? 0) <= now))
+        (t.cooldownUntil ?? 0) <= now &&
+        (t.lastReminderPhase !== phase ||
+          (phase === "overdue" && (t.nextReminderAt ?? 0) <= now))
       );
     })
     .sort((a, b) => {
@@ -51,6 +52,8 @@ export function nextReminder(
         b.lastReminderPhase !== reminderPhase(b, state, now) ? 0 : 1;
       return (
         freshA - freshB ||
+        Number(!(a.remindBeforeMinutes && a.dueAt > now)) -
+          Number(!(b.remindBeforeMinutes && b.dueAt > now)) ||
         (a.lastReminderAt ?? 0) - (b.lastReminderAt ?? 0) ||
         a.dueAt - b.dueAt ||
         a.id.localeCompare(b.id)
@@ -74,10 +77,10 @@ export function companionLine(
       Math.max(1, Math.ceil(Math.abs(task.dueAt - now) / 60000)) +
       " 分钟"
     : "现在";
-  return line.replace(/\{(姓名|任务名|剩余时间)\}/g, (_, key) =>
+  return line.replace(/\{(姓名|任务名|剩余时间)\}|【当前任务】/g, (_, key) =>
     key === "姓名"
       ? member.name
-      : key === "任务名"
+      : key === "任务名" || key === undefined
         ? task?.title || "眼前这件事"
         : remaining,
   );

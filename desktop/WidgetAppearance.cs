@@ -154,13 +154,6 @@ namespace Clothesline {
         ShowSheet(dialog,panel);
       }catch(Exception ex){MessageBox.Show(owner,ex.Message,"无法读取头像");}
     }
-    void OpenAppearance(){
-      var dialog=Dialog("桌面外观",340);var panel=new StackPanel{Margin=new Thickness(20)};
-      panel.Children.Add(Btn("我的搭子 · 统一照片编辑器",()=>{dialog.Close();OpenUrl(host.Origin+"/#companions");}));
-      panel.Children.Add(Text("照片、造型和提醒方式在同一编辑器保存后同步。",12,"#586659"));
-      panel.Children.Add(Text("桌面缩放",13,"#25262A"));var slider=new Slider{Minimum=.55,Maximum=1.65,Value=prefs.scale,Margin=new Thickness(4,10,4,15)};
-      slider.ValueChanged+=delegate{ResizeRack(slider.Value);};panel.Children.Add(slider);dialog.Closed+=delegate{SaveAppearance();};ShowSheet(dialog,panel);
-    }
     void ShowSheet(Window window,FrameworkElement body){
       window.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Parse(@"
         <ResourceDictionary xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
@@ -175,7 +168,7 @@ namespace Clothesline {
       var content=new DockPanel {LastChildFill=true};
       var top=new DockPanel{Margin=new Thickness(20,13,12,8)};
       var dismiss=ToolbarButton("关闭",window.Close); DockPanel.SetDock(dismiss,Dock.Right);top.Children.Add(dismiss);
-      var header=Text(window.Title.Replace("晾一晾便签 · ",""),16,"#202126");header.FontWeight=FontWeights.SemiBold;header.VerticalAlignment=VerticalAlignment.Center;
+      var header=Text(window.Title.Replace("晾一晾 · ",""),16,"#202126");header.FontWeight=FontWeights.SemiBold;header.VerticalAlignment=VerticalAlignment.Center;
       top.Children.Add(header);DockPanel.SetDock(top,Dock.Top);content.Children.Add(top);
       content.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
       window.Content=new Border {CornerRadius=new CornerRadius(22),Background=BrushOf("#FCFCFE"),BorderBrush=BrushOf("#DADDE5"),BorderThickness=new Thickness(1),Child=content};

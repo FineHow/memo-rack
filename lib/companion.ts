@@ -47,6 +47,11 @@ export type Companion = {
   phrases: string[];
   phraseMode: "mixed" | "only";
 };
+export type DialogueGroup = {
+  id: string;
+  memberIds: [string, string];
+  lines: { speaker: 0 | 1; text: string }[];
+};
 export type CompanionState = {
   starterApplied?: boolean;
   version: 2;
@@ -54,6 +59,7 @@ export type CompanionState = {
   members: Companion[];
   currentId: string;
   displayedIds: string[];
+  dialogueGroups: DialogueGroup[];
   enabled: boolean;
   reminders: boolean;
   autoChat: boolean;
@@ -86,6 +92,7 @@ export const EMPTY_COMPANIONS: CompanionState = {
   members: [],
   currentId: "",
   displayedIds: [],
+  dialogueGroups: [],
   enabled: true,
   reminders: true,
   autoChat: true,
@@ -246,6 +253,24 @@ export function validateCompanions(s: CompanionState): CompanionState {
     )
       throw Error("照片编辑参数无效");
   }
+  if (!Array.isArray(s.dialogueGroups) || s.dialogueGroups.length > 24)
+    throw Error("最多保存 24 组双人对话");
+  const groupIds = new Set<string>();
+  s.dialogueGroups = s.dialogueGroups.map((group) => {
+    if (!group || typeof group.id !== "string" || !group.id || group.id.length > 80 ||
+      groupIds.has(group.id) || !Array.isArray(group.memberIds) || group.memberIds.length !== 2 ||
+      group.memberIds[0] === group.memberIds[1] || group.memberIds.some((id) => !ids.has(id)))
+      throw Error("双人对话需要选择两位不同的搭子");
+    groupIds.add(group.id);
+    if (!Array.isArray(group.lines) || group.lines.length > 12 ||
+      group.lines.some((line) => !line || (line.speaker !== 0 && line.speaker !== 1) ||
+        typeof line.text !== "string" || line.text.trim().length > 120))
+      throw Error("每组最多 12 句，每句最多 120 字");
+    const lines = group.lines.map((line) => ({ ...line, text: line.text.trim() })).filter((line) => line.text);
+    if (new Set(lines.map((line) => line.speaker)).size !== 2)
+      throw Error("请为两位搭子各写至少一句台词");
+    return { ...group, lines };
+  });
   if (
     typeof s.currentId !== "string" ||
     !Array.isArray(s.displayedIds) ||

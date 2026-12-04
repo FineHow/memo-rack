@@ -33,6 +33,7 @@ namespace Clothesline {
     public bool allDay { get; set; }
     public double? durationMinutes { get; set; }
     public string priority { get; set; }
+    public double? remindBeforeMinutes { get; set; }
     public bool demo { get; set; }
     public string companionId {get;set;} public double? cancelledAt {get;set;} public double snoozedUntil {get;set;}
     public double lastReminderAt {get;set;} public string lastReminderPhase {get;set;} public double nextReminderAt {get;set;} public double cooldownUntil {get;set;}
@@ -62,6 +63,9 @@ namespace Clothesline {
         throw new Exception("名称请填写 1–60 字，备注最多 500 字。");
       if (!Colors.Contains(t.color) || !Categories.Contains(t.category)) throw new Exception("请选择有效的纸色和分类。");
       string color;
+      if (t.remindBeforeMinutes.HasValue && (t.remindBeforeMinutes < 0 || t.remindBeforeMinutes > 10080 ||
+        t.remindBeforeMinutes.Value != Math.Truncate(t.remindBeforeMinutes.Value)))
+        throw new Exception("提前提醒时间须为 0–10080 分钟");
       if ((t.priority != null && (!PriorityColors.TryGetValue(t.priority,out color) || color != t.color))
         || (t.deadlineMode != null && t.deadlineMode != "duration" && t.deadlineMode != "time" && t.deadlineMode != "date")
         || (t.allDay && t.deadlineMode != "duration")
@@ -87,7 +91,9 @@ namespace Clothesline {
       }
       if (!(new[] { 1, 5, 15, 30, 60 }).Contains(s.settings.urgentMinutes)) throw new Exception("提醒时间不正确。");
     }
-    public static int Level(Todo t, Settings s, double now) { return t.dueAt <= now ? 3 : t.allDay ? 0 : t.dueAt - now <= s.urgentMinutes * 60000 ? 2 : t.dueAt - now <= 3600000 ? 1 : 0; }
+    public static int Level(Todo t, Settings s, double now) {
+      return t.dueAt <= now ? 3 : t.dueAt-now<=ReminderLead(t,s)*60000 ? 2 : !t.allDay && t.dueAt-now<=3600000 ? 1 : 0;
+    }
     public static string MemoTime(Todo task, double now) {
       if (!task.allDay && (task.deadlineMode == null || task.deadlineMode == "duration")) return Countdown(task,now);
       var deadline = Local(task.dueAt - (task.allDay ? 1 : 0));
@@ -125,9 +131,13 @@ namespace Clothesline {
             task.snoozedUntil = task.lastReminderAt = task.nextReminderAt = task.cooldownUntil = 0;
             task.lastReminderPhase = null;
             if (s.currentTaskId == id) s.currentTaskId = null;
+          } else if (task.remindBeforeMinutes != input.remindBeforeMinutes && task.dueAt > now) {
+            task.lastReminderAt = task.nextReminderAt = 0;
+            task.lastReminderPhase = null;
           }
           task.title = input.title.Trim(); task.note = input.note; task.category = input.category; task.color = input.color; task.dueAt = input.dueAt; task.companionId=input.companionId;
           task.deadlineMode = input.deadlineMode; task.allDay = input.allDay; task.durationMinutes = input.durationMinutes; task.priority = input.priority;
+          task.remindBeforeMinutes = input.remindBeforeMinutes;
         }
         s.recentCategory = input.category;
       } else if (type == "complete" || type == "restore" || type == "cancel") {
@@ -332,7 +342,7 @@ namespace Clothesline {
     private static readonly Brush Ink = BrushOf("#222730");
     public RackWindow(TaskStore taskStore, bool show) {
       store = taskStore; state = store.Read();
-      Title = "晾一晾便签 · 桌面挂件"; Width = Math.Min(1100, SystemParameters.WorkArea.Width - 50); Height = 330;
+      Title = "晾一晾 · 桌面挂件"; Width = Math.Min(1100, SystemParameters.WorkArea.Width - 50); Height = 330;
       Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2; Top = SystemParameters.WorkArea.Top;
       WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true; Background = Brushes.Transparent; Topmost = true; ShowInTaskbar = false; ShowActivated = false;
       RenderOptions.SetBitmapScalingMode(root,BitmapScalingMode.HighQuality);TextOptions.SetTextFormattingMode(root,TextFormattingMode.Ideal);
@@ -351,12 +361,18 @@ namespace Clothesline {
       host = new LocalHost(IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory, "web"), store, command => Dispatcher.Invoke(delegate { Execute(command); return store.ReadJson(); }), () => Dispatcher.Invoke(ShowRack));
       host.assetRoot=IOPath.Combine(IOPath.GetDirectoryName(store.FilePath),"assets");
       LoadCompanions();
-      IsVisibleChanged+=delegate{if(!IsVisible){if(activePhase!="overdue")StopActiveCue();if(scene!=null)scene.CancelInteraction();foreach(var member in crew)member.CancelInteraction();}};
+      IsVisibleChanged+=delegate{
+        if(IsVisible)return;
+        CloseChase();StopDialogue();
+        if(activeCueId==null)CloseCompanionPopup();
+        if(scene!=null)scene.CancelInteraction();
+        foreach(var member in crew)member.CancelInteraction();
+      };
       host.companion = payload => Dispatcher.Invoke(()=>CompanionCommand(payload));
       Rebuild();chromeTimer.Tick+=delegate{UpdateChrome();};chromeTimer.Start(); timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; timer.Tick += delegate { Tick(); }; timer.Start();
       if (!show || prefs.edgeHidden) {
         prefs.edgeHidden = true;
-        Loaded += delegate { edgeWasHot = CursorAtDockEdge(Forms.Cursor.Position); HideRackAtEdge(); };
+        Loaded += delegate { edgeWasHot = CursorAtDockEdge(Forms.Cursor.Position); HideRackAtEdge(false); };
       }
     }
     private IntPtr HitTestHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
@@ -373,7 +389,7 @@ namespace Clothesline {
     public static SolidColorBrush BrushOf(string hex) { return (SolidColorBrush)new BrushConverter().ConvertFromString(hex); }
     private static TextBlock Text(string value, double size, string color) { return new TextBlock { Text = value, FontSize = size, Foreground = BrushOf(color), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap }; }
     private static Button Btn(string title, Action click) {
-      var b = new Button { Template=ToolbarTemplate,Content=title,Padding=new Thickness(12,7,12,7),Margin=new Thickness(2,3,2,3),Foreground=Ink,Background=BrushOf("#EEF0F5"),FontSize=13,Cursor=Cursors.Hand };
+      var b = new Button { Template=ToolbarTemplate,Content=title,Padding=new Thickness(12,7,12,7),Margin=new Thickness(2,3,2,3),Foreground=Ink,Background=BrushOf("#EEF0F5"),BorderBrush=BrushOf("#7296D5"),FontSize=13,Cursor=Cursors.Hand };
       b.Click += delegate { click(); }; return b;
     }
     private static readonly FontFamily MarkerFace = new FontFamily("Segoe Print, STXingkai, KaiTi, Microsoft YaHei");
@@ -392,15 +408,28 @@ namespace Clothesline {
         <ControlTemplate.Triggers>
           <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""pill"" Property=""Background"" Value=""#E8E7E3""/><Setter Property=""Foreground"" Value=""#202225""/></Trigger>
           <Trigger Property=""IsPressed"" Value=""True""><Setter TargetName=""pill"" Property=""Background"" Value=""#DAD9D5""/></Trigger>
-          <Trigger Property=""IsKeyboardFocused"" Value=""True""><Setter TargetName=""pill"" Property=""BorderBrush"" Value=""#7296D5""/></Trigger>
+          <Trigger Property=""IsKeyboardFocused"" Value=""True"">
+            <Setter TargetName=""pill"" Property=""BorderBrush"" Value=""{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}""/>
+          </Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate>");
+    private static readonly Style ToolbarFocusVisual = (Style)System.Windows.Markup.XamlReader.Parse(@"
+      <Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" TargetType=""Control"">
+        <Setter Property=""Template"">
+          <Setter.Value>
+            <ControlTemplate TargetType=""Control"">
+              <Border Width=""12"" Height=""2"" Margin=""0,0,0,3"" HorizontalAlignment=""Center""
+                VerticalAlignment=""Bottom"" Background=""#7296D5"" CornerRadius=""1""/>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>");
     private static Button ToolbarButton(string title, Action click, bool primary = false) {
       var button = new Button {
         Content = title, Height = 30, MinWidth = 30, Padding = new Thickness(9,0,9,0),
         Margin = new Thickness(1,0,1,0), FontSize = 13, FontWeight = FontWeights.SemiBold,
         Foreground = primary ? Brushes.White : Ink, Background = primary ? BrushOf("#254A9A") : Brushes.Transparent,
-        Template = ToolbarTemplate, Cursor = Cursors.Hand
+        Template = ToolbarTemplate, BorderBrush = Brushes.Transparent, FocusVisualStyle = ToolbarFocusVisual, Cursor = Cursors.Hand
       };
       button.Click += delegate { click(); };
       return button;
@@ -439,7 +468,7 @@ namespace Clothesline {
       double sceneTop=side?76:0;
       double statusTop=logicalHeight-15;
       double sceneHeight=side?RackScene.SideViewport(statusTop-sceneTop):statusTop+13;
-      scene.Configure(rackEdge,logicalWidth,sceneHeight);
+      scene.Configure(rackOnWheels?RackEdge.Bottom:rackEdge,logicalWidth,sceneHeight);
       rackPager.Visibility=scene.HasOverflow?Visibility.Visible:Visibility.Collapsed;
       rackToolbar.Measure(new Size(logicalWidth,double.PositiveInfinity));
       Canvas.SetTop(scene,sceneTop);
@@ -447,12 +476,12 @@ namespace Clothesline {
       status.Width=logicalWidth;Canvas.SetTop(status,statusTop);
     }
     private void Rebuild() {
-      bool keepPursuit=pursuitRequested;
-      string pursuitId=activePhase=="overdue"?activeCueId:null;
+      string previousCueId=activeCueId, previousPhase=activePhase;
+      double previousCueUntil=cueUntil;
       StopActiveCue();if(scene!=null)scene.CancelInteraction();state = store.Read(); root.Children.Clear(); bindings.Clear();
       var active = state.tasks.Where(t => !t.completedAt.HasValue && !t.cancelledAt.HasValue).OrderBy(t => t.dueAt).ToList();
       var tools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-      var grip = Text("晾一晾便签",13,"#202225");
+      var grip = Text("晾一晾",13,"#202225");
       grip.FontWeight = FontWeights.SemiBold; grip.VerticalAlignment = VerticalAlignment.Center;
       grip.Padding = new Thickness(12,6,10,4); grip.Cursor = Cursors.SizeAll; grip.ToolTip = "拖到屏幕边缘停靠 · 在工具栏滚动缩放";
       WireRackGrip(grip);
@@ -470,7 +499,6 @@ namespace Clothesline {
       tools.Children.Add(ToolbarButton("看板", OpenBoard));
       if(undoCompletionId!=null)tools.Children.Add(ToolbarButton("撤销完成",()=>SafeExecute(new JavaScriptSerializer().Serialize(new{type="restore",id=undoCompletionId}))));
       tools.Children.Add(ToolbarButton(Rules.Quiet(state,Rules.Now()) ? "恢复提醒" : "安静", ToggleQuiet));
-      tools.Children.Add(ToolbarButton("外观",OpenAppearance));
       hideButton=ToolbarButton("隐藏", () => { if(prefs.edgeHidden)ShowRack();else StartAutoHide(); });
       UpdateHideButton();
       tools.Children.Add(hideButton);
@@ -522,9 +550,11 @@ namespace Clothesline {
       status = Text("", 9, "#7A7C80"); status.Opacity=controlsVisible?1:0; status.TextAlignment = TextAlignment.Center; status.IsHitTestVisible = false; Place(status,0,0);
       LayoutRack();
       scene.ScrollTo(previousOffset);
-      var pursuit=active.FirstOrDefault(t=>t.id==pursuitId);
-      if(pursuit!=null&&(keepPursuit||friends.enabled)&&Rules.Phase(pursuit,state,Rules.Now())=="overdue")
-        ShowCue(pursuit,"overdue",Rules.Now(),keepPursuit);
+      var previousCue=active.FirstOrDefault(t=>t.id==previousCueId);
+      double now=Rules.Now();
+      if(previousCue!=null && previousCueUntil>now && previousCue.lastReminderPhase==previousPhase &&
+        Rules.Phase(previousCue,state,now)==previousPhase)
+        ShowCue(previousCue,previousPhase,now,previousCueUntil);
       Tick();
     }
     private void Tick() {
@@ -542,7 +572,7 @@ namespace Clothesline {
     }
 
     private void BuildTray() {
-      tray = new Forms.NotifyIcon { Icon = Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location), Visible = true, Text = "晾一晾便签 v1.0 · 像素无限工作室出品" };
+      tray = new Forms.NotifyIcon { Icon = Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location), Visible = true, Text = "晾一晾 v1.0 · 像素无限工作室出品" };
       var menu = new Forms.ContextMenuStrip();
       menu.Items.Add("显示便签架", null, delegate { Dispatcher.Invoke(ShowRack); });
       menu.Items.Add("隐藏便签架", null, delegate { Dispatcher.Invoke(StartAutoHide); });
@@ -568,7 +598,7 @@ namespace Clothesline {
       if(type=="complete"){
         undoCompletionId=id;
         if(previous!=null&&!previous.completedAt.HasValue&&friends.enabled){
-          replyMember=CueMember(previous,activeCueId==id?activePhase:"done");
+          replyMember=CueMember();
           if(replyMember!=null&&(activeCueId==null||activeCueId==id))replyUntil=Rules.Now()+5500;
         }
       }
@@ -589,7 +619,7 @@ namespace Clothesline {
       }
     }
     private void SafeExecute(string command) { try { Execute(command); } catch (Exception e) { MessageBox.Show(e.Message, "这件小事还没保存"); } }
-    private Window Dialog(string title, double width) { return new Window { WindowStyle=WindowStyle.None, AllowsTransparency=true, Title = "晾一晾便签 · " + title, Width = width, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height - 40, WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent, Foreground = Ink, Topmost = true, FontFamily = new FontFamily("Segoe UI, Microsoft YaHei"), Owner = this }; }
+    private Window Dialog(string title, double width) { return new Window { WindowStyle=WindowStyle.None, AllowsTransparency=true, Title = "晾一晾 · " + title, Width = width, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height - 40, WindowStartupLocation = WindowStartupLocation.CenterScreen, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent, Foreground = Ink, Topmost = true, FontFamily = new FontFamily("Segoe UI, Microsoft YaHei"), Owner = this }; }
     private void OpenDetail(string id) {
       var task = state.tasks.FirstOrDefault(t => t.id == id && !t.completedAt.HasValue && !t.cancelledAt.HasValue);
       if (task != null) OpenNoteWindow("/note-editor?detail=" + Uri.EscapeDataString(id), true);

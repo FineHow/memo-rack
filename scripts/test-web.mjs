@@ -343,8 +343,8 @@ try {
     `document.querySelectorAll('.orbit-fixture').length === 4 && document.querySelector('.schedule-block')`,
     "completion and schedule survive reload",
   );
-  await evaluate("document.querySelector('.schedule-block').click()");
-  await until("document.querySelector('.schedule-detail-done')?.textContent.includes('桌面同步测试')", "completed note is grey in the schedule");
+  await evaluate("Array.from(document.querySelectorAll('.schedule-completed')).find(card=>card.textContent.includes('桌面同步测试')).click()");
+  await until("document.querySelector('.schedule-detail h2')?.textContent.includes('桌面同步测试')", "completed note has its own grey card in the schedule");
   await clickText(".schedule-detail", "撤销完成");
   await until(
     `document.querySelectorAll('.orbit-fixture').length === 5`,
@@ -413,7 +413,39 @@ try {
     `document.querySelector('.companion-page .saved-badge') && !document.querySelector('.companion-page .draft-badge') && document.querySelector('.editor-save .primary').disabled`,
     "friend committed",
   );
+  const phraseField = (phase) => `[data-phrase-phase="${phase}"] textarea`;
+  assert.equal(await evaluate("document.querySelectorAll('.dialogue-insert').length"), 1);
+  await evaluate(`document.querySelector(${JSON.stringify(phraseField("chat"))}).focus()`);
+  assert.equal(await evaluate("document.querySelector('.dialogue-insert').disabled"), true);
+  for (const [phase, text] of [["near", "快去处理吧"], ["overdue", "快做"]]) {
+    const selector = JSON.stringify(phraseField(phase));
+    await evaluate(`(()=>{const e=document.querySelector(${selector});e.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(text)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await evaluate(`document.querySelector(${selector}).setSelectionRange(2,${phase === "near" ? 4 : 2});document.querySelector('.dialogue-insert').click()`);
+    const expected = phase === "near" ? "快去【当前任务】吧" : "快做【当前任务】";
+    await until(`document.querySelector(${selector}).value===${JSON.stringify(expected)} && document.activeElement===document.querySelector(${selector}) && document.activeElement.selectionStart===2+'【当前任务】'.length`, "shared button inserts into the focused dialogue at the caret");
+  }
+  await evaluate("Array.from(document.querySelectorAll('.companion-page summary')).find(el=>el.textContent.includes('双人对话')).click()");
+  await clickText(".companion-page", "＋ 添加对话组");
+  for (const [index, line] of ["快开始了吗？", "我准备好了。"].entries()) {
+    await evaluate(`(()=>{const e=document.querySelectorAll('.duet-turn textarea')[${index}];Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(line)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  }
+  await evaluate("document.querySelector('.editor-save .primary').click()");
+  await until("!document.querySelector('.companion-page .draft-badge')", "duo lines and task-name token saved");
+  const updatedFriends = await evaluate(`fetch('/api/companion', {
+    method:'POST',headers:{'Content-Type':'application/json','X-Clothesline-Token':document.querySelector('meta[name="clothesline-native"]').content},
+    body:JSON.stringify({action:'read2'})
+  }).then(r=>r.json())`);
+  assert.deepEqual(updatedFriends.dialogueGroups[0].lines.map(turn=>turn.text), ["快开始了吗？", "我准备好了。"]);
+  assert.ok(updatedFriends.members.some(member =>
+    member.dialogue.near.includes("快去【当前任务】吧") && member.dialogue.overdue.includes("快做【当前任务】"),
+  ));
   await capture("companion-dashboard.png");
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await until(`document.querySelector(".duet-editor") && document.documentElement.clientWidth === 390 &&
+    (()=>{const card=document.querySelector(".duet-editor");const line=card.querySelector(".duet-turn");
+    const speaker=line.querySelector("select").getBoundingClientRect();const text=line.querySelector("textarea").getBoundingClientRect();
+    return card.scrollWidth<=card.clientWidth && text.top>=speaker.bottom && text.width>=speaker.width;})()`, "duo layout keeps dialogue below its speaker without overflow on mobile");
+  await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
 
   await evaluate(
     `document.querySelectorAll('nav[aria-label="主导航"] button')[0].click()`,
@@ -438,6 +470,9 @@ try {
   await until("document.querySelector('.note-header h2')?.textContent === '修改便签'", "standalone edit uses the shared note dialog");
   assert.equal(await evaluate("document.querySelector('.note-field textarea').value"), revisedDetails);
   await clickText(".note-dialog", "1 小时");
+  await evaluate(`(()=>{const e=document.querySelector('.note-reminder-options select');e.value='custom';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until("document.querySelector('.note-reminder-options input')", "custom reminder input");
+  await evaluate(`(()=>{const e=document.querySelector('.note-reminder-options input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'18');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await key("Enter", 13, 2);
   for (let i = 0; i < 25; i++) {
     state = await (await fetch(`${origin}/api/laundry`)).json();
@@ -448,6 +483,7 @@ try {
   assert.equal(updated.durationMinutes, 60);
   assert.equal(updated.allDay, false);
   assert.equal(updated.priority, "normal");
+  assert.equal(updated.remindBeforeMinutes, 18);
   assert.deepEqual(errors, [], "runtime errors");
   console.log(
     "PASS: hydration, demo, drag-driven wind and damping, add, native data sync, complete, reload, restore, reduced motion, account analytics excluded, mobile layout, no runtime exceptions",

@@ -74,7 +74,7 @@ export function Modal({
         ref={ref}
       >
         <div className="modal-heading">
-          <span className="eyebrow">晾一晾便签</span>
+          <span className="eyebrow">晾一晾</span>
           <button className="icon-button" onClick={close} aria-label="关闭弹窗">
             <X size={18} />
           </button>

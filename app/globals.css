@@ -2322,7 +2322,6 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 
 .dialogue-fields { border: 0; padding: 0; margin: 24px 0 16px; min-width: 0; }
 .dialogue-fields legend { font-size: 16px; font-weight: 650; }
-.dialogue-fields > p { font-size: 13px; color: #676e79; margin: 5px 0 12px; }
 .dialogue-fields textarea { resize: vertical; }
 .friend-slot { position: relative; }
 .friend-hanging button, .friend-hanging button * { cursor: grab; }

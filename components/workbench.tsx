@@ -129,12 +129,12 @@ export function Workbench() {
             <img
               className="app-icon"
               src="/brand/app-icon.png"
-              width="36"
-              height="36"
+              width="40"
+              height="40"
               alt=""
             />
             <span>
-              晾一晾便签<small>PIXEL INFINITY · v1.0</small>
+              晾一晾<small>MEMO · RACK v1.0</small>
             </span>
           </button>
           <nav aria-label="主导航">
@@ -271,9 +271,14 @@ export function Workbench() {
             <div className="board-overview">
               <div className="page-heading board-intro">
                 <div className="paper-friend" aria-hidden="true">
-                  <i />
+                  <img
+                    src="/brand/memo-rack-logo.svg"
+                    alt=""
+                    width="104"
+                    height="104"
+                  />
                 </div>
-                <div>
+                <div className="board-intro-copy">
                   <h1>待办工作台</h1>
                   <p>横拖浏览便签，点击查看待办。</p>
                 </div>
@@ -542,6 +547,7 @@ export function Workbench() {
       {(dialog === "add" || editing) && (
         <CreateNoteDialog
           key={editing?.id ?? "new"} task={editing} recentCategory={state.recentCategory}
+          defaultReminderMinutes={state.settings.urgentMinutes}
           reducedMotion={state.settings.reducedMotion} close={close} notify={notify}
         />
       )}
@@ -557,10 +563,10 @@ export function Workbench() {
       {dialog === "settings" && (
         <Modal title="便签设置" close={close}>
           <p className="modal-subtitle">
-            临期在挂架上提醒；真正超时后按设置短时追逐，结束后进入冷却。
+            Windows 挂件隐藏时，搭子和到期便签也会弹出提醒。
           </p>
           <label className="field">
-            提前多久提醒？
+            默认提前提醒时间
             <select
               value={state.settings.urgentMinutes}
               onChange={(e) =>
@@ -586,7 +592,7 @@ export function Workbench() {
           <label className="switch-row">
             <div>
               <strong>安静一会儿</strong>
-              <small>停止自动催促、系统通知和激烈动作，倒计时继续。</small>
+              <small>暂停提醒和主动聊天，便签倒计时继续。</small>
             </div>
             <input
               type="checkbox"

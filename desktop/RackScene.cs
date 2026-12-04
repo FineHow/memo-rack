@@ -136,6 +136,7 @@ namespace Clothesline {
       if(guestRig!=null&&memberRigs.Count>0){
         SetLeft(guestRig,GetLeft(memberRigs[0]));SetTop(guestRig,GetTop(memberRigs[0]));
       }
+      PositionDialogueSpeech();
     }
     void PositionSlot(FrameworkElement item,int slot,double origin,bool member) {
       double cross = item is RackScene ? 0 : RailTop-5;
@@ -233,6 +234,7 @@ namespace Clothesline {
       foreach(var card in cards){if(card.Tag==null)continue;bool active=Equals(card.Tag,id);double size=active?1.10:1;
         var scale=(ScaleTransform)((TransformGroup)card.RenderTransform).Children[0];
         scale.ScaleX=scale.ScaleY=size;SetZIndex(card,active?5:3);
+        if(active&&Mouse.Captured==null)Reveal(card,PaperWidth);
       }
     }
     void Advance(){

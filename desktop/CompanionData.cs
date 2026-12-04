@@ -29,6 +29,15 @@ namespace Clothesline {
     public void Validate(){chat=Clean(chat);near=Clean(near);overdue=Clean(overdue);done=Clean(done);}
   }
   public class CustomDoll {public string openingMask{get;set;} public string source{get;set;} public string cutout{get;set;} public double[][] opening{get;set;}}
+  public class DialogueTurn {
+    public int speaker{get;set;}
+    public string text{get;set;}
+  }
+  public class DialogueGroup {
+    public string id{get;set;}
+    public string[] memberIds{get;set;}
+    public DialogueTurn[] lines{get;set;}
+  }
   public class Friend {
     public const string CatPhoto="/brand/starter-cat.jpg";
     public CustomDoll customDoll{get;set;}
@@ -43,7 +52,12 @@ namespace Clothesline {
     public bool enabled{get;set;} public bool reminders{get;set;} public int interval{get;set;} public string motion{get;set;} public int nearSeconds{get;set;} public bool chaseEnabled{get;set;} public int chaseSeconds{get;set;} public bool allMembers{get;set;}
     public bool autoChat{get;set;} public int chatSeconds{get;set;} public string relief{get;set;}
     public bool starterApplied{get;set;}
-    public Friends(){autoChat=true;chatSeconds=60;relief="off";version=2;members=new Friend[0];currentId="";displayedIds=new string[0];reminders=chaseEnabled=true;interval=60;motion="swing";nearSeconds=chaseSeconds=6;}
+    public DialogueGroup[] dialogueGroups{get;set;}
+    public Friends(){
+      autoChat=true;chatSeconds=60;relief="sling";version=2;members=new Friend[0];currentId="";displayedIds=new string[0];
+      enabled=reminders=chaseEnabled=allMembers=true;interval=60;motion="mirror";nearSeconds=chaseSeconds=6;
+      dialogueGroups=new DialogueGroup[0];
+    }
     public void Validate(){
       if(version!=2||revision<0||members==null||displayedIds==null||displayedIds.Distinct().Count()!=displayedIds.Length)throw new Exception("搭子文件无效");
       var ids=new HashSet<string>();
@@ -63,6 +77,18 @@ namespace Clothesline {
         if(new[]{m.edit.stretchX,m.edit.stretchY}.Any(v=>Double.IsNaN(v)||v<.7||v>1.3))throw new Exception("脸部比例无效");
         foreach(var v in new[]{m.edit.zoom,m.edit.x,m.edit.y,m.edit.rotation,m.edit.anchor,m.edit.headX,m.edit.headY,m.edit.headScale})if(Double.IsNaN(v)||Double.IsInfinity(v)||Math.Abs(v)>10000)throw new Exception("编辑参数无效");
       }
+      if(dialogueGroups==null||dialogueGroups.Length>24)throw new Exception("最多保存 24 组双人对话");
+      var groupIds=new HashSet<string>();
+      foreach(var group in dialogueGroups){
+        if(group==null||String.IsNullOrEmpty(group.id)||group.id.Length>80||!groupIds.Add(group.id)||
+          group.memberIds==null||group.memberIds.Length!=2||group.memberIds[0]==group.memberIds[1]||group.memberIds.Any(id=>!ids.Contains(id)))
+          throw new Exception("双人对话需要选择两位不同的搭子");
+        if(group.lines==null||group.lines.Length>12||group.lines.Any(line=>line==null||line.speaker<0||line.speaker>1||line.text==null||line.text.Trim().Length>120))
+          throw new Exception("每组最多 12 句，每句最多 120 字");
+        foreach(var line in group.lines)line.text=line.text.Trim();
+        group.lines=group.lines.Where(line=>line.text.Length>0).ToArray();
+        if(group.lines.Select(line=>line.speaker).Distinct().Count()!=2)throw new Exception("请为两位搭子各写至少一句台词");
+      }
       if(chatSeconds<10||chatSeconds>3600||!new[]{"off","slap","sling","both"}.Contains(relief))throw new Exception("陪伴设置无效");
       if(!String.IsNullOrEmpty(currentId) && (enabled || displayedIds.Contains(currentId)))displayedIds=new[]{currentId}.Concat(displayedIds.Where(id=>id!=currentId)).ToArray();
       if((currentId!=""&&!ids.Contains(currentId))||displayedIds.Any(id=>!ids.Contains(id))||interval<10||interval>3600||nearSeconds<1||nearSeconds>60||chaseSeconds<1||chaseSeconds>60||!new[]{"swing","mirror","lash","text"}.Contains(motion))throw new Exception("提醒设置无效");
@@ -71,14 +97,17 @@ namespace Clothesline {
   public static partial class Rules {
     public static bool? TestReducedMotion;
     public static bool Quiet(State state,double now){return state.settings.quiet||state.settings.quietUntil>now;}
+    public static double ReminderLead(Todo task,Settings settings){return task.remindBeforeMinutes??settings.urgentMinutes;}
     public static string Phase(Todo t,State s,double now){
       if(t.completedAt.HasValue)return "completed";if(t.cancelledAt.HasValue)return "cancelled";if(Quiet(s,now))return "quiet";
       if(t.snoozedUntil>now)return s.currentTaskId==t.id?"processing":"snoozed";
-      return now>=t.dueAt?"overdue":!t.allDay&&t.dueAt-now<=s.settings.urgentMinutes*60000?"near":"normal";
+      return now>=t.dueAt?"overdue":t.dueAt-now<=ReminderLead(t,s.settings)*60000d?"near":"normal";
     }
     public static Todo NextReminder(State s,double now){return s.tasks.Where(t=>{
-      var phase=Phase(t,s,now);return (phase=="near"||phase=="overdue")&&t.cooldownUntil<=now&&(t.lastReminderPhase!=phase||t.nextReminderAt<=now);
-    }).OrderBy(t=>t.lastReminderPhase!=Phase(t,s,now)?0:1).ThenBy(t=>t.lastReminderAt).ThenBy(t=>t.dueAt).ThenBy(t=>t.id,StringComparer.Ordinal).FirstOrDefault();}
+      var phase=Phase(t,s,now);return (phase=="near"||phase=="overdue")&&t.cooldownUntil<=now&&(t.lastReminderPhase!=phase||phase=="overdue"&&t.nextReminderAt<=now);
+    }).OrderBy(t=>t.lastReminderPhase!=Phase(t,s,now)?0:1)
+      .ThenBy(t=>t.remindBeforeMinutes>0&&t.dueAt>now?0:1)
+      .ThenBy(t=>t.lastReminderAt).ThenBy(t=>t.dueAt).ThenBy(t=>t.id,StringComparer.Ordinal).FirstOrDefault();}
   }
   public static class DesktopPlacement {
     public static System.Windows.Point Clamp(System.Windows.Point p,System.Windows.Rect area,System.Windows.Size extent){
